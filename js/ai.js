@@ -87,14 +87,21 @@ export function geminiBody(imageB64, note, simple = false, mime = 'image/jpeg') 
   };
 }
 
-function geminiError(status, body) {
-  const msg = (body && body.error && body.error.message) || '';
-  if (status === 400 && /api key/i.test(msg)) return 'Gemini API Key 無效，請到「設定」檢查';
-  if (status === 403) return '這把 Gemini API Key 沒有權限（請確認是在 aistudio.google.com 建立的）';
-  if (status === 429) return '今天的免費額度用完或太頻繁，請稍後再試，或到「設定」換成 Flash-Lite 模型';
-  if (status >= 500) return 'Gemini 服務暫時有問題，請稍後再試';
-  return `Gemini 錯誤（${status}）${msg ? '：' + msg : ''}`;
+// kind：key（Key 有問題，換模型也沒用）、quota（額度用完）、temp（暫時性，可重試）、other
+export class AIError extends Error {
+  constructor(message, kind = 'other') { super(message); this.kind = kind; }
 }
+
+function geminiErr(status, body) {
+  const msg = (body && body.error && body.error.message) || '';
+  if (status === 400 && /api key/i.test(msg)) return new AIError('Gemini API Key 無效，請到「設定」檢查', 'key');
+  if (status === 403) return new AIError('這把 Gemini API Key 沒有權限（請確認是在 aistudio.google.com 建立的）', 'key');
+  if (status === 429) return new AIError('免費額度用完或太頻繁', 'quota');
+  if (status === 404) return new AIError('這個模型目前不能用', 'other');
+  if (status >= 500) return new AIError('Gemini 服務暫時有問題', 'temp');
+  return new AIError(`Gemini 錯誤（${status}）${msg ? '：' + msg.slice(0, 120) : ''}`, 'other');
+}
+function geminiError(status, body) { return geminiErr(status, body).message; }
 
 async function callGemini(model, key, imageB64, note, mime) {
   let legacy = false;
@@ -108,7 +115,7 @@ async function callGemini(model, key, imageB64, note, mime) {
         signal: AbortSignal.timeout(90000),
       });
     } catch (err) {
-      throw new Error(err && err.name === 'TimeoutError' ? 'Gemini 超過 90 秒沒回應，請稍後再試，或改用 Claude' : '連不上 Gemini，請檢查網路');
+      throw new AIError(err && err.name === 'TimeoutError' ? 'Gemini 超過 90 秒沒回應' : '連不上 Gemini，請檢查網路', 'temp');
     }
     const body = await res.json().catch(() => null);
     if (res.ok) return body;
@@ -117,16 +124,16 @@ async function callGemini(model, key, imageB64, note, mime) {
       legacy = true;
       continue;
     }
-    throw new Error(geminiError(res.status, body));
+    throw geminiErr(res.status, body);
   }
-  throw new Error('Gemini 請求失敗');
+  throw new AIError('Gemini 請求失敗', 'temp');
 }
 
-async function recognizeLocal(photoBlob, note, settings) {
-  if (!settings.geminiKey) throw new Error('請先到「設定」填入 Gemini API Key（免費）');
+async function recognizeGemini(model, photoBlob, note, settings) {
   const mime = /^image\/(jpeg|png|webp|heic|heif)$/.test(photoBlob.type) ? photoBlob.type : 'image/jpeg';
-  const body = await callGemini(safeModel(settings.model), settings.geminiKey, await blobToBase64(photoBlob), note, mime);
-  return { ...parseResponse(body), recognized_by: 'Gemini' };
+  const body = await callGemini(model, settings.geminiKey, await blobToBase64(photoBlob), note, mime);
+  const label = (MODELS.find(m => m.id === model) || { label: model }).label.replace(/（.*$/, '');
+  return { ...parseResponse(body), recognized_by: label };
 }
 
 export function parseResponse(body) {
@@ -158,12 +165,48 @@ async function recognizeCloud(photoBlob, note, settings, supabase) {
   return { ...cleanResult(data), recognized_by: 'Gemini' };
 }
 
-// provider：'gemini'（預設，免費）或 'claude'（付費，用這台裝置填的 Claude Key）
-export async function recognize(photoBlob, note, settings, supabase, provider = 'gemini') {
-  if (!navigator.onLine) throw new Error('目前沒有網路');
-  if (provider === 'claude') return recognizeClaude(photoBlob, note, settings);
-  if (settings.mode === 'cloud') return recognizeCloud(photoBlob, note, settings, supabase);
-  return recognizeLocal(photoBlob, note, settings);
+// 依序嘗試多個 AI，第一個成功就用它的結果，全部不使用者手動介入：
+//   Gemini（設定選的模型）→ 其他 Gemini 模型 → 雲端伺服器（雲端模式且沒填 Key 時）→ Claude API（有填 Key 時）
+// provider = 'claude' 時只用 Claude。onStep(label) 會告訴畫面目前在用哪個 AI。
+export function recognizeSteps(settings, supabase, provider = 'gemini') {
+  const steps = [];
+  if (provider !== 'claude') {
+    if (settings.geminiKey) {
+      const first = safeModel(settings.model);
+      for (const m of [first, ...MODELS.map(x => x.id).filter(id => id !== first)]) {
+        steps.push({ label: (MODELS.find(x => x.id === m) || { label: m }).label.replace(/（.*$/, ''), gemini: true,
+          run: (p, n) => recognizeGemini(m, p, n, settings) });
+      }
+    } else if (settings.mode === 'cloud' && supabase) {
+      steps.push({ label: 'Gemini（雲端伺服器）', run: (p, n) => recognizeCloud(p, n, settings, supabase) });
+    }
+  }
+  if (settings.claudeKey) steps.push({ label: 'Claude', run: (p, n) => recognizeClaude(p, n, settings) });
+  return steps;
+}
+
+export async function recognize(photoBlob, note, settings, supabase, provider = 'gemini', onStep = () => {}) {
+  if (!navigator.onLine) throw new AIError('目前沒有網路', 'temp');
+  const steps = recognizeSteps(settings, supabase, provider);
+  if (!steps.length) {
+    throw new AIError(provider === 'claude' ? '請先到「設定」填入 Claude API Key' : '請先到「設定」填入 Gemini API Key（免費）', 'nokey');
+  }
+  const errors = [];
+  let skipGemini = false;
+  let kind = 'other';
+  for (const st of steps) {
+    if (st.gemini && skipGemini) continue;
+    onStep(st.label);
+    try {
+      return await st.run(photoBlob, note);
+    } catch (err) {
+      console.warn(st.label, err);
+      errors.push(`${st.label}：${err.message}`);
+      kind = err.kind || 'other';
+      if (st.gemini && err.kind === 'key') skipGemini = true;
+    }
+  }
+  throw new AIError(errors.join('；'), kind);
 }
 
 // ---------- Claude（選用，付費） ----------

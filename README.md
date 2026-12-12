@@ -32,24 +32,33 @@ Google 搜尋 / 地圖補全每月有免費次數，超過要另外付費（詳�
 
 資料只存在這台裝置的瀏覽器。iPhone 請務必「加入主畫面」，否則 Safari 可能清掉久沒開的網站資料。
 
-### 雲端模式（夫妻共用、多裝置同步）
+### 雲端模式（手機和電腦同步、夫妻共用）
 
-1. 到 [supabase.com](https://supabase.com) 申請帳號、建立專案（免費方案即可）
-2. 專案 → **SQL Editor** → 貼上 [`supabase/schema.sql`](supabase/schema.sql) 全部內容 → Run
-3. **Authentication → Users → Add user**：替本人、老婆（和掃描機器人）各建一個 Email + 密碼帳號
-4. 回到 SQL Editor，把三個 Email 加進成員名單（schema.sql 最後一段有範例）
-5. 部署 AI 辨識函式（電腦上執行一次）：
-   ```bash
-   npm install -g supabase
-   supabase login
-   supabase link --project-ref 你的專案代碼
-   supabase secrets set GEMINI_API_KEY=AIza...
-   supabase functions deploy recognize
+手機拍的照片要在電腦上看到、在電腦批次處理，就要開雲端模式。不用安裝任何程式，全部在網頁上點：
+
+1. 到 [supabase.com](https://supabase.com) 用 GitHub 或 Google 帳號登入 →「New project」，名稱隨意，地區選 **Northeast Asia (Tokyo)**，設一組資料庫密碼（記下來），方案選 Free
+2. 專案建好後，左邊選 **SQL Editor** → 貼上 [`supabase/schema.sql`](supabase/schema.sql) 全部內容 → 按 Run
+3. 左邊選 **Authentication → Users → Add user → Create new user**：替你和老婆各建一個 Email + 密碼（勾「Auto Confirm User」）
+4. 回到 **SQL Editor**，執行（換成你們的 Email）：
+   ```sql
+   insert into public.members (email, name) values
+     ('你的Email', '本人'),
+     ('老婆的Email', '老婆');
    ```
-6. 專案 → **Project Settings → API**，複製 Project URL 和 anon（publishable）key
-7. App →「設定」→「雲端模式」→ 貼上兩個值 →「儲存並連線」→ 登入
+5. 左邊選 **Project Settings → API**，複製 **Project URL** 和 **anon public** key
+6. 每台手機、電腦打開 App →「設定」→ 最下面「之後和老婆共用」→ 雲端模式 → 貼上兩個值 →「儲存並連線」→ 用自己的 Email 登入
+7. 每台裝置的「設定」也要貼上 Gemini Key（辨識用）
 
 本機模式的資料可以「設定 → 匯出 zip」，切到雲端模式後再「匯入 zip」，不用重來。
+
+（選用）不想在每台裝置填 Gemini Key，可以把辨識放到伺服器：
+```bash
+npm install -g supabase
+supabase login
+supabase link --project-ref 你的專案代碼
+supabase secrets set GEMINI_API_KEY=AIza...
+supabase functions deploy recognize
+```
 
 ## 功能
 
@@ -60,7 +69,10 @@ Google 搜尋 / 地圖補全每月有免費次數，超過要另外付費（詳�
 - AI 上網補全：卡片詳情按「✨ AI 上網補全」，Gemini 會用 Google 搜尋和 Google 地圖查店名、地址、營業時間等，寫進「補全資訊」並附上來源連結；查到標「已補全」，查不到標「需確認」
 - 可選用不同 AI：卡片詳情的「用 AI 處理這張卡」可以選 Gemini（免費）或 Claude（付費，在「設定」填 Claude Key 才能用）來重新辨識照片或上網補全
 - 深色 / 淺色模式：右上角按鈕一鍵切換，或在「設定 → 外觀」選跟隨系統
-- 沒網路或 AI 失敗時照片先存下，標「待辨識」，首頁一鍵重新辨識
+- **拍了一定存**：照片先存檔再辨識，沒網路、沒 Key、AI 失敗都不會遺失，標「待辨識」
+- **自動辨識、自動換 AI**：依序試 Gemini 3.8 Flash → Gemini 3.5 Flash-Lite → Gemini 3.1 Flash-Lite →（有填 Key 時）Claude，第一個成功就存；網路或額度問題 1 分鐘、5 分鐘後自動再試；開 App、恢復網路、存好 Key 時，也會自動辨識之前沒成功的照片
+- **電腦批次處理**：首頁上方可選 AI，一鍵「全部重新辨識」「全部上網補全」；雲端模式下手機重新整理就看到結果
+- **最後備案**：卡片上「交給你的 Claude App」，分享照片給 Claude App，把回覆貼回來自動填好
 - 雲端模式沒網路時，新收藏先存在手機，有網路後自動上傳
 - 搜尋：同時比對所有文字欄位，繁簡互通，多個詞用空格分隔，依符合程度排序
 - 卡片可編輯、標記「想去 / 去過 / 重要」、在地圖開啟、上網查

@@ -181,3 +181,5 @@ details.sec[open] .sum { margin-bottom: 8px; }
 .banner a { color: var(--brand); }
 .steps { margin: 4px 0 10px; padding-left: 20px; font-size: 14px; line-height: 1.7; color: var(--muted); }
 .steps b { color: var(--ink); }
+.batchbar { align-items: flex-start; }
+.batchbar select { font-size: 14px; padding: 7px 9px; }

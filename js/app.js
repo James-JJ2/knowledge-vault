@@ -4,11 +4,11 @@ import { getSettings, saveSettings } from './settings.js';
 import { LocalStore } from './store-local.js';
 import { CloudStore } from './store-cloud.js';
 import { compressImage, sha256 } from './image.js';
-import { recognize, enrich, testGeminiKey, handoffPrompt, parseHandoff } from './ai.js';
+import { recognize, recognizeSteps, enrich, testGeminiKey, handoffPrompt, parseHandoff } from './ai.js';
 import { loadConverter, searchCards } from './search.js';
 import { exportZip, importZip } from './backup.js';
 
-export const APP_VERSION = '1.3.0';
+export const APP_VERSION = '1.4.0';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
@@ -68,7 +68,8 @@ function upsertLocal(card) {
 }
 
 function statusTag(c) {
-  if (state.busy.has(c.id)) return '<span class="tag st-pending"><span class="spinner"></span> 辨識中</span>';
+  if (state.busy.has(c.id)) return `<span class="tag st-pending"><span class="spinner"></span> ${esc(busyLabel.get(c.id) || '辨識中')}</span>`;
+  if (state.queue.includes(c.id)) return '<span class="tag st-pending">排隊辨識中</span>';
   if (c._outbox) return '<span class="tag st-pending">待上傳</span>';
   return `<span class="tag st-${esc(c.status)}">${esc(STATUS[c.status] || c.status)}</span>`;
 }
@@ -163,6 +164,12 @@ async function runQueue() {
   }
 }
 
+const busyLabel = new Map();   // 卡片 id -> 目前使用的 AI
+const retries = new Map();     // 卡片 id -> 自動重試次數
+function canRecognize() {
+  return recognizeSteps(state.settings, state.store && state.store.sb).length > 0;
+}
+
 async function recognizeCard(id) {
   const card = state.cards.find(c => c.id === id) || await state.store.get(id);
   if (!card) return;
@@ -173,7 +180,11 @@ async function recognizeCard(id) {
     if (!photo || !photo.size) throw new Error('找不到原圖');
     const provider = providerFor.get(id) || 'gemini';
     providerFor.delete(id);
-    const r = await recognize(photo, card.note, state.settings, state.store.sb, provider);
+    const r = await recognize(photo, card.note, state.settings, state.store.sb, provider, label => {
+      busyLabel.set(id, `辨識中（${label}）`);
+      refresh(id);
+    });
+    retries.delete(id);
     const patch = { ...r, error: null };
     if (card.status === 'pending') patch.status = 'draft';
     upsertLocal(await state.store.update(id, patch));
@@ -182,9 +193,18 @@ async function recognizeCard(id) {
     const patch = { error: err.message };
     if (card.status === 'pending') patch.status = 'pending';
     try { upsertLocal(await state.store.update(id, patch)); } catch { /* ignore */ }
-    toast(`辨識失敗：${err.message}`, 4000);
+    // 網路或額度這類暫時性問題：自動再試（1 分鐘後、5 分鐘後），照片一直都在
+    const n = (retries.get(id) || 0) + 1;
+    if ((err.kind === 'temp' || err.kind === 'quota') && n <= 2) {
+      retries.set(id, n);
+      setTimeout(() => enqueue([id]), n === 1 ? 60e3 : 300e3);
+      toast(`辨識失敗，${n === 1 ? '1' : '5'} 分鐘後自動再試`, 4000);
+    } else if (err.kind !== 'nokey') {
+      toast(`辨識失敗：${err.message}`, 5000);
+    }
   } finally {
     state.busy.delete(id);
+    busyLabel.delete(id);
     refresh(id);
   }
 }
@@ -255,13 +275,7 @@ function renderHome() {
 async function renderList() {
   const list = $('#list');
   if (!list) return;
-  const pend = state.cards.filter(c => c.status === 'pending' && !state.busy.has(c.id) && !state.queue.includes(c.id));
-  const working = state.busy.size + state.queue.length;
-  $('#pendingBanner').innerHTML = pend.length
-    ? `<div class="banner"><span class="grow">有 ${pend.length} 張待辨識${pend[0].error ? `（上次失敗：${esc(pend[0].error)}）` : ''}</span><button class="btn primary" id="retryAll">一鍵重新辨識</button></div>`
-    : working ? `<div class="banner"><span class="spinner"></span><span class="grow">AI 辨識中，還有 ${working} 張</span></div>` : '';
-  const ra = $('#retryAll');
-  if (ra) ra.onclick = () => { enqueue(pend.map(c => c.id)); renderList(); };
+  renderBatch();
 
   if (!state.loaded) { list.innerHTML = '<div class="empty"><span class="spinner"></span> 載入中…</div>'; return; }
   const found = searchCards(state.cards, state.filters.q, state.filters);
@@ -293,6 +307,97 @@ async function renderList() {
     const img = list.querySelector(`img[data-thumb="${c.id}"]`);
     if (img) state.store.url(c, 'thumb').then(u => { if (u) img.src = u; }).catch(() => {});
   }
+}
+
+// ---------- 批次處理（電腦上一次處理全部） ----------
+const batch = { running: false, stop: false, done: 0, total: 0, label: '' };
+
+function renderBatch() {
+  const box = $('#pendingBanner');
+  if (!box) return;
+  const pend = state.cards.filter(c => c.status === 'pending' && !state.busy.has(c.id) && !state.queue.includes(c.id));
+  const drafts = state.cards.filter(c => c.status === 'draft');
+  const working = state.busy.size + state.queue.length;
+  const parts = [];
+  if (working) parts.push(`<div class="banner"><span class="spinner"></span><span class="grow">AI 辨識中，還有 ${working} 張</span></div>`);
+  if (batch.running) {
+    parts.push(`<div class="banner"><span class="spinner"></span><span class="grow">${esc(batch.label)} ${batch.done}/${batch.total}</span><button class="btn" id="batchStop">停止</button></div>`);
+  }
+  if ((pend.length || drafts.length) && !batch.running) {
+    const lastErr = pend.find(c => c.error);
+    parts.push(`<div class="banner batchbar"><div class="grow">
+        ${pend.length ? `<b>${pend.length} 張待辨識</b>${lastErr ? `<div class="hint err">上次：${esc(lastErr.error)}</div>` : ''}` : ''}
+        ${drafts.length ? `<div>${drafts.length} 張可以 AI 上網補全</div>` : ''}
+        <select id="batchProvider" style="margin-top:6px">${PROVIDERS.map(p => `<option value="${p.id}"${p.id === (state.settings.provider || 'gemini') ? ' selected' : ''}>${p.label}</option>`).join('')}</select>
+        <div class="row" style="margin-top:6px">
+          ${pend.length ? `<button class="btn primary" id="batchRecog">🔄 全部重新辨識</button>` : ''}
+          ${drafts.length ? `<button class="btn" id="batchEnrich">✨ 全部上網補全</button>` : ''}
+        </div></div></div>`);
+  }
+  box.innerHTML = parts.join('');
+  const bp = $('#batchProvider');
+  if (bp) bp.onchange = () => { state.settings = saveSettings({ provider: bp.value }); };
+  const br = $('#batchRecog');
+  if (br) br.onclick = () => {
+    const p = bp.value;
+    if (p === 'claude' && !state.settings.claudeKey) { toast('請先到「設定」填入 Claude API Key'); return; }
+    if (p === 'gemini' && !canRecognize()) { toast('請先到「設定」填入 Gemini API Key（免費）'); return; }
+    pend.forEach(c => retries.delete(c.id));
+    enqueue(pend.map(c => c.id), p);
+    renderList();
+  };
+  const be = $('#batchEnrich');
+  if (be) be.onclick = () => runBatchEnrich(drafts.map(c => c.id), bp.value);
+  const bs = $('#batchStop');
+  if (bs) bs.onclick = () => { batch.stop = true; bs.disabled = true; };
+}
+
+async function runBatchEnrich(ids, provider) {
+  if (provider === 'claude' && !state.settings.claudeKey) { toast('請先到「設定」填入 Claude API Key'); return; }
+  if (provider === 'gemini' && !state.settings.geminiKey) { toast('AI 補全需要在「設定」填入 Gemini API Key（免費）'); return; }
+  Object.assign(batch, { running: true, stop: false, done: 0, total: ids.length, label: 'AI 上網補全中' });
+  renderBatch();
+  let ok = 0, fail = 0;
+  for (const id of ids) {
+    if (batch.stop) break;
+    const c = state.cards.find(x => x.id === id);
+    if (c) {
+      try {
+        upsertLocal(await state.store.update(id, await enrichPatch(c, provider)));
+        ok++;
+      } catch (err) {
+        console.warn(err);
+        fail++;
+        if (/額度|Key/.test(err.message)) { toast(err.message, 5000); break; }
+      }
+    }
+    batch.done++;
+    renderList();
+  }
+  batch.running = false;
+  toast(`補全完成：成功 ${ok} 張${fail ? `，失敗 ${fail} 張` : ''}`, 4000);
+  renderList();
+}
+
+async function enrichPatch(c, provider) {
+  const r = await enrich(c, state.settings, provider);
+  const now = new Date().toISOString();
+  const stamp = `【${r.by}・${fmtTime(now)}】`;
+  return {
+    enrichment: c.enrichment && c.enrichment.trim() ? `${c.enrichment.trim()}\n\n${stamp}\n${r.text}` : `${stamp}\n${r.text}`,
+    enrichment_links: [...(c.enrichment_links || []), ...r.links],
+    enriched_by: r.by,
+    enriched_at: now,
+    status: r.found ? 'enriched' : 'needs_check',
+  };
+}
+
+// 有 Key 時，把之前沒辨識成功的照片自動排進來（開 App、恢復網路、存好 Key 時）
+function autoRecognizePending() {
+  if (!navigator.onLine || !canRecognize()) return 0;
+  const ids = state.cards.filter(c => c.status === 'pending' && !state.busy.has(c.id) && !state.queue.includes(c.id) && !retries.has(c.id)).map(c => c.id);
+  if (ids.length) enqueue(ids);
+  return ids.length;
 }
 
 // ---------- 畫面二：收藏（＋） ----------
@@ -413,7 +518,7 @@ async function saveNew() {
   for (const f of files) { URL.revokeObjectURL(previewUrls.get(f)); previewUrls.delete(f); }
   state.pendingFiles = [];
   state.pendingNote = '';
-  const canAI = state.store.kind === 'cloud' || state.settings.geminiKey;
+  const canAI = canRecognize();
   toast(canAI ? `已收藏 ${ids.length} 張，AI 辨識中…` : `已收藏 ${ids.length} 張（待辨識）`);
   if (canAI) enqueue(ids);
   location.hash = ids.length === 1 ? `#/card/${ids[0]}` : '#/';
@@ -640,19 +745,10 @@ async function renderDetail(id) {
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner"></span> 上網查詢中…';
     try {
-      const r = await enrich(c, state.settings, p);
-      const now = new Date().toISOString();
-      const stamp = `【${r.by}・${fmtTime(now)}】`;
-      const text = c.enrichment && c.enrichment.trim() ? `${c.enrichment.trim()}\n\n${stamp}\n${r.text}` : `${stamp}\n${r.text}`;
-      const saved = await state.store.update(c.id, {
-        enrichment: text,
-        enrichment_links: [...(c.enrichment_links || []), ...r.links],
-        enriched_by: r.by,
-        enriched_at: now,
-        status: r.found ? 'enriched' : 'needs_check',
-      });
+      const patch = await enrichPatch(c, p);
+      const saved = await state.store.update(c.id, patch);
       upsertLocal(saved);
-      toast(r.found ? '已補全' : '部分資訊查不到，標為「需確認」');
+      toast(patch.status === 'enriched' ? '已補全' : '部分資訊查不到，標為「需確認」');
       renderDetail(c.id);
     } catch (err) {
       toast(err.message, 5000);
@@ -684,7 +780,7 @@ function renderSettings() {
 
     <div class="sec">
       <h3>① 填入 Gemini API Key（免費，只存在這台裝置）</h3>
-      ${state.store.kind === 'cloud' ? '<p class="hint" style="margin:0 0 6px">雲端模式拍照辨識走伺服器，不用填；要在這台裝置用「AI 上網補全」才需要。</p>' : ''}
+      ${state.store.kind === 'cloud' ? '<p class="hint" style="margin:0 0 6px">雲端模式也是用這把 Key 辨識和補全，每台裝置各填一次。</p>' : ''}
       <div class="row keyrow">
         <input type="password" id="apiKey" value="${esc(s.geminiKey)}" placeholder="貼上 AIza 開頭的金鑰" autocomplete="off" style="flex:1">
         <button class="btn primary" id="testGemini">儲存並測試</button>
@@ -730,7 +826,7 @@ function renderSettings() {
 
     <details class="sec"${cloud ? ' open' : ''}>
       <summary class="sum">之後和老婆共用（雲端模式，現在不用設定）</summary>
-      <p class="hint">想讓兩個人、多台手機看到同一個記憶庫時才需要。要先申請免費的 Supabase 帳號，步驟寫在 README，到時候我再一步一步帶你。</p>
+      <p class="hint">想讓兩個人、多台手機看到同一個記憶庫時才需要。要先申請免費的 Supabase 帳號（不用裝程式），步驟見 <a href="https://github.com/James-JJ2/knowledge-vault#雲端模式手機和電腦同步夫妻共用" target="_blank" rel="noopener">說明文件</a>。</p>
     <div style="margin-top:10px">
       
       <div class="seg"><button data-mode="local" class="${cloud ? '' : 'on'}">本機模式</button><button data-mode="cloud" class="${cloud ? 'on' : ''}">雲端模式</button></div>
@@ -795,8 +891,9 @@ function renderSettings() {
     const r = await testGeminiKey(key, state.settings.model);
     gs.textContent = r.ok ? '✅ 已儲存，測試成功，可以開始收藏了' : `❌ 已儲存，但測試失敗：${r.message}`;
     if (r.ok) {
-      const pend = state.cards.filter(c => c.status === 'pending').map(c => c.id);
-      if (pend.length) { enqueue(pend); toast(`開始辨識之前存下的 ${pend.length} 張照片`); }
+      retries.clear();
+      const n = autoRecognizePending();
+      if (n) toast(`開始辨識之前存下的 ${n} 張照片`);
     }
     gs.className = r.ok ? 'hint ok' : 'hint err';
   };
@@ -944,12 +1041,14 @@ async function main() {
   route();
 
   loadConverter().then(() => { if (currentRoute().name === 'home') renderList(); });
+  autoRecognizePending();
 
   const onOnline = async () => {
     if (state.store.flushOutbox) {
       const up = await state.store.flushOutbox().catch(() => []);
       if (up.length) { await loadCards(); toast(`已上傳 ${up.length} 張`); }
     }
+    autoRecognizePending();
     if (currentRoute().name === 'home') renderList();
   };
   window.addEventListener('online', onOnline);
