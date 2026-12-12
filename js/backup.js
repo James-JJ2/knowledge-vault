@@ -55,7 +55,7 @@ export async function exportZip(store, cards, onProgress = () => {}) {
   }
   zip.file('cards.json', JSON.stringify({ app: 'knowledge-vault', version: 1, exported_at: new Date().toISOString(), cards: out }, null, 2));
   zip.file('cards.csv', toCSV(cards));
-  zip.file('README.txt', '知識情報記憶庫匯出檔\n\ncards.csv：用 Excel 打開瀏覽\ncards.json：完整資料，可在 App 的「設定 → 匯入」整包匯回\nphotos/：原圖（編號.jpg）與縮圖（編號_t.jpg）\n');
+  zip.file('README.txt', '知識AI庫匯出檔\n\ncards.csv：用 Excel 打開瀏覽\ncards.json：完整資料，可在 App 的「設定 → 匯入」整包匯回\nphotos/：原圖（編號.jpg）與縮圖（編號_t.jpg）\n');
   return zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
 }
 

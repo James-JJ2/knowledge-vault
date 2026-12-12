@@ -1,4 +1,4 @@
-// 知識情報記憶庫：主程式（畫面、路由、收藏流程）
+// 知識AI庫：主程式（畫面、路由、收藏流程）
 import { CATEGORIES, STATUS, MARKS, MODELS, CATEGORY_FIELDS, PROVIDERS } from './constants.js';
 import { getSettings, saveSettings } from './settings.js';
 import { LocalStore } from './store-local.js';
@@ -8,7 +8,7 @@ import { recognize, enrich, testGeminiKey } from './ai.js';
 import { loadConverter, searchCards } from './search.js';
 import { exportZip, importZip } from './backup.js';
 
-export const APP_VERSION = '1.2.2';
+export const APP_VERSION = '1.2.3';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
@@ -224,7 +224,7 @@ function chipRow(items, key) {
 }
 
 function renderHome() {
-  setTitle('記憶庫');
+  setTitle('知識AI庫');
   setTab('home');
   const needLogin = state.store.kind === 'cloud' && !state.store.user().ready;
   view.innerHTML = `
@@ -706,7 +706,7 @@ function renderSettings() {
     </details>
 
 
-    <div class="metaline">知識情報記憶庫 v${APP_VERSION}・${state.cards.length} 張卡片<br><button class="btn" id="updateBtn" style="margin-top:6px">檢查更新</button></div>`;
+    <div class="metaline">知識AI庫 v${APP_VERSION}・${state.cards.length} 張卡片<br><button class="btn" id="updateBtn" style="margin-top:6px">檢查更新</button></div>`;
 
   view.querySelectorAll('[data-mode]').forEach(b => b.onclick = async () => {
     if (b.dataset.mode === s.mode) return;

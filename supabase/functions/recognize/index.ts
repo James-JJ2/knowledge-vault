@@ -15,7 +15,7 @@ const CATEGORY_FIELDS: Record<string, string[]> = {
 const MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
 const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 
-const SYSTEM_PROMPT = `你是「知識情報記憶庫」的整理助理。使用者把生活中看到的資訊拍下來（電視畫面、招牌、海報、菜單、公告、截圖），你要把照片整理成一張日後能用關鍵字找回來的資訊卡。
+const SYSTEM_PROMPT = `你是「知識AI庫」的整理助理。使用者把生活中看到的資訊拍下來（電視畫面、招牌、海報、菜單、公告、截圖），你要把照片整理成一張日後能用關鍵字找回來的資訊卡。
 
 規則：
 - 一律使用繁體中文與台灣用語（例如「捷運」「計程車」「網路」「影片」），照片上的簡體字也要轉成繁體。

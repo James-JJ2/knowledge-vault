@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>知識情報記憶庫</title>
+  <title>知識AI庫</title>
   <meta name="theme-color" content="#1f6f5c">
   <meta name="description" content="丟照片就存檔，幾年後用關鍵字找回來。">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="記憶庫">
+  <meta name="apple-mobile-web-app-title" content="知識AI庫">
   <script>
     try {
       var t = (JSON.parse(localStorage.getItem('kv.settings.v1') || '{}').theme) || 'auto';
@@ -23,7 +23,7 @@
 <body>
   <header class="topbar">
     <button class="back hidden" id="backBtn" aria-label="返回">‹</button>
-    <h1 id="pageTitle">記憶庫</h1>
+    <h1 id="pageTitle">知識AI庫</h1>
     <span class="mode-badge" id="modeBadge"></span>
     <button class="theme-btn" id="themeBtn" aria-label="切換深色">🌙</button>
   </header>
@@ -31,7 +31,7 @@
   <main id="view" tabindex="-1"></main>
 
   <nav class="bottombar" id="bottombar">
-    <a href="#/" data-tab="home"><span class="ico">🗂️</span><span>記憶庫</span></a>
+    <a href="#/" data-tab="home"><span class="ico">🗂️</span><span>知識庫</span></a>
     <a href="#/add" data-tab="add" class="add"><span class="ico">＋</span><span>收藏</span></a>
     <a href="#/settings" data-tab="settings"><span class="ico">⚙️</span><span>設定</span></a>
   </nav>

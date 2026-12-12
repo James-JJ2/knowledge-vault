@@ -1,6 +1,6 @@
 {
-  "name": "知識情報記憶庫",
-  "short_name": "記憶庫",
+  "name": "知識AI庫",
+  "short_name": "知識AI庫",
   "description": "丟照片就存檔，幾年後用關鍵字找回來。",
   "lang": "zh-Hant-TW",
   "start_url": "./#/",

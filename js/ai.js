@@ -5,7 +5,7 @@
 import { CATEGORIES, CATEGORY_FIELDS, DEFAULT_MODEL, MODELS, CLAUDE_MODEL } from './constants.js';
 import { blobToBase64 } from './image.js';
 
-export const SYSTEM_PROMPT = `你是「知識情報記憶庫」的整理助理。使用者把生活中看到的資訊拍下來（電視畫面、招牌、海報、菜單、公告、截圖），你要把照片整理成一張日後能用關鍵字找回來的資訊卡。
+export const SYSTEM_PROMPT = `你是「知識AI庫」的整理助理。使用者把生活中看到的資訊拍下來（電視畫面、招牌、海報、菜單、公告、截圖），你要把照片整理成一張日後能用關鍵字找回來的資訊卡。
 
 規則：
 - 一律使用繁體中文與台灣用語（例如「捷運」「計程車」「網路」「影片」），照片上的簡體字也要轉成繁體。
@@ -215,7 +215,7 @@ async function recognizeClaude(photoBlob, note, settings) {
 }
 
 // ---------- AI 補全：上網查照片上沒有的資訊 ----------
-const ENRICH_SYSTEM = `你是「知識情報記憶庫」的資料補全助理。使用者給你一張資訊卡（照片辨識出的內容），請上網查證並補上照片上沒有的資訊。
+const ENRICH_SYSTEM = `你是「知識AI庫」的資料補全助理。使用者給你一張資訊卡（照片辨識出的內容），請上網查證並補上照片上沒有的資訊。
 
 規則：
 - 一律使用繁體中文與台灣用語。
