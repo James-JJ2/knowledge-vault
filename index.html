@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>知識情報記憶庫</title>
+  <meta name="theme-color" content="#1f6f5c">
+  <meta name="description" content="丟照片就存檔，幾年後用關鍵字找回來。">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="記憶庫">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <button class="back hidden" id="backBtn" aria-label="返回">‹</button>
+    <h1 id="pageTitle">記憶庫</h1>
+    <span class="mode-badge" id="modeBadge"></span>
+  </header>
+
+  <main id="view" tabindex="-1"></main>
+
+  <nav class="bottombar" id="bottombar">
+    <a href="#/" data-tab="home"><span class="ico">🗂️</span><span>記憶庫</span></a>
+    <a href="#/add" data-tab="add" class="add"><span class="ico">＋</span><span>收藏</span></a>
+    <a href="#/settings" data-tab="settings"><span class="ico">⚙️</span><span>設定</span></a>
+  </nav>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <div id="lightbox" class="lightbox hidden"><img alt="原圖"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
