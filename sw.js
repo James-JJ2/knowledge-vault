@@ -1,5 +1,5 @@
 // 離線外殼快取 + Android 分享接收
-const VERSION = 'kv-v1.2.0';
+const VERSION = 'kv-v1.2.1';
 const SHELL = [
   './',
   './index.html',

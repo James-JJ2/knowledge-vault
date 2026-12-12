@@ -324,3 +324,15 @@ export async function enrich(card, settings, provider = 'gemini') {
   if (!navigator.onLine) throw new Error('目前沒有網路');
   return provider === 'claude' ? enrichClaude(card, settings) : enrichGemini(card, settings);
 }
+
+// 設定畫面的「儲存並測試」：查一下這把 Key 能不能用這個模型（不花辨識額度）
+export async function testGeminiKey(key, model) {
+  try {
+    const res = await fetch(`${GEMINI_URL}/${safeModel(model)}`, { headers: { 'x-goog-api-key': key } });
+    if (res.ok) return { ok: true };
+    const body = await res.json().catch(() => null);
+    return { ok: false, message: geminiError(res.status, body) };
+  } catch {
+    return { ok: false, message: '連不上 Google，請檢查網路' };
+  }
+}

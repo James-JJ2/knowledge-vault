@@ -4,11 +4,11 @@ import { getSettings, saveSettings } from './settings.js';
 import { LocalStore } from './store-local.js';
 import { CloudStore } from './store-cloud.js';
 import { compressImage, sha256 } from './image.js';
-import { recognize, enrich } from './ai.js';
+import { recognize, enrich, testGeminiKey } from './ai.js';
 import { loadConverter, searchCards } from './search.js';
 import { exportZip, importZip } from './backup.js';
 
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '1.2.1';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
@@ -662,13 +662,20 @@ function renderSettings() {
     <div class="sec">
       <h3>Gemini API Key（免費，只存在這台裝置）</h3>
       ${cloud ? '<p class="hint" style="margin:0 0 6px">雲端模式拍照辨識走伺服器，不用填；要在這台裝置用「AI 上網補全」才需要。</p>' : ''}
-      <input type="password" id="apiKey" value="${esc(s.geminiKey)}" placeholder="AIza…" autocomplete="off">
+      <div class="row keyrow">
+        <input type="password" id="apiKey" value="${esc(s.geminiKey)}" placeholder="貼上 AIza 開頭的金鑰" autocomplete="off" style="flex:1">
+        <button class="btn primary" id="testGemini">儲存並測試</button>
+      </div>
+      <p class="hint" id="geminiStatus">${s.geminiKey ? '✅ 已儲存' : '還沒填'}</p>
       <p class="hint">到 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> 用 Google 帳號登入 →「Create API key」，免費、不用信用卡。<br>注意：免費額度送出的照片，Google 可能拿來改進模型，私密照片請勿收藏。</p>
     </div>
 
     <div class="sec">
       <h3>Claude API Key（選用，付費）</h3>
-      <input type="password" id="claudeKey" value="${esc(s.claudeKey)}" placeholder="sk-ant-…（不用 Claude 就留空）" autocomplete="off">
+      <div class="row keyrow">
+        <input type="password" id="claudeKey" value="${esc(s.claudeKey)}" placeholder="sk-ant-…（不用 Claude 就留空）" autocomplete="off" style="flex:1">
+        <button class="btn" id="saveClaude">儲存</button>
+      </div>
       <p class="hint">填了之後，卡片詳情可以改選 Claude 重新辨識或補全。到 <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a> 建立，依用量計費。</p>
     </div>
 
@@ -704,9 +711,26 @@ function renderSettings() {
   $('#myName').onchange = e => { state.settings = saveSettings({ myName: e.target.value.trim() }); toast('已儲存'); };
   $('#model').onchange = e => { state.settings = saveSettings({ model: e.target.value }); toast('已儲存'); };
   const ck = $('#claudeKey');
-  ck.onchange = () => { state.settings = saveSettings({ claudeKey: ck.value.trim() }); toast('已儲存 Claude Key'); };
+  const saveClaude = () => { state.settings = saveSettings({ claudeKey: ck.value.trim() }); toast(ck.value.trim() ? '已儲存 Claude Key' : '已清除 Claude Key'); };
+  ck.onchange = saveClaude;
+  ck.onkeydown = e => { if (e.key === 'Enter') saveClaude(); };
+  $('#saveClaude').onclick = saveClaude;
   const ak = $('#apiKey');
-  if (ak) ak.onchange = () => { state.settings = saveSettings({ geminiKey: ak.value.trim() }); toast('已儲存 API Key'); };
+  const gs = $('#geminiStatus');
+  const saveGemini = async (test) => {
+    const key = ak.value.trim();
+    state.settings = saveSettings({ geminiKey: key });
+    if (!key) { gs.textContent = '還沒填'; gs.className = 'hint'; return; }
+    gs.textContent = '✅ 已儲存'; gs.className = 'hint ok';
+    if (!test) { toast('已儲存 API Key'); return; }
+    gs.innerHTML = '<span class="spinner"></span> 測試中…'; gs.className = 'hint';
+    const r = await testGeminiKey(key, state.settings.model);
+    gs.textContent = r.ok ? '✅ 已儲存，測試成功，可以開始收藏了' : `❌ 已儲存，但測試失敗：${r.message}`;
+    gs.className = r.ok ? 'hint ok' : 'hint err';
+  };
+  ak.onchange = () => saveGemini(false);
+  ak.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); saveGemini(true); } };
+  $('#testGemini').onclick = () => saveGemini(true);
   const sbSave = $('#sbSave');
   if (sbSave) sbSave.onclick = async () => {
     state.settings = saveSettings({ supabaseUrl: $('#sbUrl').value.trim(), supabaseAnonKey: $('#sbKey').value.trim() });
