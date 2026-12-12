@@ -8,7 +8,7 @@ import { recognize, enrich, testGeminiKey } from './ai.js';
 import { loadConverter, searchCards } from './search.js';
 import { exportZip, importZip } from './backup.js';
 
-export const APP_VERSION = '1.2.1';
+export const APP_VERSION = '1.2.2';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
@@ -81,6 +81,11 @@ function makeStore() {
 }
 
 async function initStore() {
+  // 選了雲端模式但還沒填 Supabase 時，先回到本機模式，避免看不懂的畫面
+  const st = state.settings;
+  if (st.mode === 'cloud' && !(st.supabaseUrl && st.supabaseAnonKey) && !initStore.keepCloud) {
+    state.settings = saveSettings({ mode: 'local' });
+  }
   state.store = makeStore();
   state.loaded = false;
   state.loadError = '';
@@ -619,10 +624,27 @@ function renderSettings() {
   const cloud = s.mode === 'cloud';
   const user = state.store.user();
   view.innerHTML = `
+    ${!s.geminiKey && state.store.kind !== 'cloud' ? '<div class="banner"><span class="grow">第一步：到 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> 拿免費金鑰，貼到下面，按「儲存並測試」。</span></div>' : ''}
+
     <div class="sec">
-      <h3>運作模式</h3>
-      <div class="seg"><button data-mode="local" class="${cloud ? '' : 'on'}">本機模式</button><button data-mode="cloud" class="${cloud ? 'on' : ''}">雲端模式</button></div>
-      <p class="hint">${cloud ? '資料存在 Supabase，兩人登入後看到同一個庫，手機和電腦同步。正式使用請用這個。' : '資料只存在這台裝置的瀏覽器，不用任何雲端帳號，適合先試用。之後可以匯出 zip 再匯入雲端。'}</p>
+      <h3>① 填入 Gemini API Key（免費，只存在這台裝置）</h3>
+      ${state.store.kind === 'cloud' ? '<p class="hint" style="margin:0 0 6px">雲端模式拍照辨識走伺服器，不用填；要在這台裝置用「AI 上網補全」才需要。</p>' : ''}
+      <div class="row keyrow">
+        <input type="password" id="apiKey" value="${esc(s.geminiKey)}" placeholder="貼上 AIza 開頭的金鑰" autocomplete="off" style="flex:1">
+        <button class="btn primary" id="testGemini">儲存並測試</button>
+      </div>
+      <p class="hint" id="geminiStatus">${s.geminiKey ? '✅ 已儲存' : '還沒填'}</p>
+      <p class="hint">到 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> 用 Google 帳號登入 →「Create API key」，免費、不用信用卡。<br>注意：免費額度送出的照片，Google 可能拿來改進模型，私密照片請勿收藏。</p>
+    </div>
+
+    <div class="sec">
+      <h3>Gemini 模型</h3>
+      <select id="model">${MODELS.map(m => `<option value="${m.id}"${m.id === s.model ? ' selected' : ''}>${m.label}</option>`).join('')}</select>
+    </div>
+
+    <div class="sec">
+      <h3>我的名字</h3>
+      <input type="text" id="myName" value="${esc(s.myName)}" placeholder="例如：本人、老婆（顯示在「誰收藏」）">
     </div>
 
     <div class="sec">
@@ -631,10 +653,33 @@ function renderSettings() {
     </div>
 
     <div class="sec">
-      <h3>我的名字</h3>
-      <input type="text" id="myName" value="${esc(s.myName)}" placeholder="例如：本人、老婆（顯示在「誰收藏」）">
+      <h3>匯出、匯入</h3>
+      <p class="hint">匯出整個記憶庫成一個 zip（照片 + Excel 可開的 cards.csv + 完整資料 cards.json）。匯入時重複的卡自動略過。</p>
+      <div class="row" style="margin-top:10px">
+        <button class="btn primary" id="exportBtn">⬇️ 匯出 zip</button>
+        <button class="btn" id="importBtn">⬆️ 匯入 zip</button>
+        <input type="file" id="importIn" accept=".zip,application/zip" hidden>
+      </div>
+      <p class="hint" id="ioStatus"></p>
     </div>
 
+    <details class="sec" ${s.claudeKey ? 'open' : ''}>
+      <summary class="sum">進階：也想用 Claude（付費，選用）</summary>
+      <div class="row keyrow">
+        <input type="password" id="claudeKey" value="${esc(s.claudeKey)}" placeholder="sk-ant-…（不用 Claude 就留空）" autocomplete="off" style="flex:1">
+        <button class="btn" id="saveClaude">儲存</button>
+      </div>
+      <p class="hint">填了之後，卡片詳情可以改選 Claude 重新辨識或補全。到 <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a> 建立，依用量計費。</p>
+    </details>
+
+    <details class="sec"${cloud ? ' open' : ''}>
+      <summary class="sum">之後和老婆共用（雲端模式，現在不用設定）</summary>
+      <p class="hint">想讓兩個人、多台手機看到同一個記憶庫時才需要。要先申請免費的 Supabase 帳號，步驟寫在 README，到時候我再一步一步帶你。</p>
+    <div style="margin-top:10px">
+      
+      <div class="seg"><button data-mode="local" class="${cloud ? '' : 'on'}">本機模式</button><button data-mode="cloud" class="${cloud ? 'on' : ''}">雲端模式</button></div>
+      <p class="hint">${cloud ? '資料存在 Supabase，兩人登入後看到同一個庫，手機和電腦同步。正式使用請用這個。' : '現在用的是本機模式：資料存在這台裝置，不用另外申請帳號，拍照辨識只要上面的 Gemini Key。'}</p>
+    </div>
     ${cloud ? `
     <div class="sec">
       <h3>雲端連線（Supabase）</h3>
@@ -658,48 +703,15 @@ function renderSettings() {
         <button class="btn primary block" id="login">登入</button>
         <p class="hint">帳號由管理者在 Supabase 建立，並加入成員名單後才看得到記憶庫。</p>`}
     </div>` : ''}` : ''}
+    </details>
 
-    <div class="sec">
-      <h3>Gemini API Key（免費，只存在這台裝置）</h3>
-      ${cloud ? '<p class="hint" style="margin:0 0 6px">雲端模式拍照辨識走伺服器，不用填；要在這台裝置用「AI 上網補全」才需要。</p>' : ''}
-      <div class="row keyrow">
-        <input type="password" id="apiKey" value="${esc(s.geminiKey)}" placeholder="貼上 AIza 開頭的金鑰" autocomplete="off" style="flex:1">
-        <button class="btn primary" id="testGemini">儲存並測試</button>
-      </div>
-      <p class="hint" id="geminiStatus">${s.geminiKey ? '✅ 已儲存' : '還沒填'}</p>
-      <p class="hint">到 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> 用 Google 帳號登入 →「Create API key」，免費、不用信用卡。<br>注意：免費額度送出的照片，Google 可能拿來改進模型，私密照片請勿收藏。</p>
-    </div>
-
-    <div class="sec">
-      <h3>Claude API Key（選用，付費）</h3>
-      <div class="row keyrow">
-        <input type="password" id="claudeKey" value="${esc(s.claudeKey)}" placeholder="sk-ant-…（不用 Claude 就留空）" autocomplete="off" style="flex:1">
-        <button class="btn" id="saveClaude">儲存</button>
-      </div>
-      <p class="hint">填了之後，卡片詳情可以改選 Claude 重新辨識或補全。到 <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a> 建立，依用量計費。</p>
-    </div>
-
-    <div class="sec">
-      <h3>Gemini 模型</h3>
-      <select id="model">${MODELS.map(m => `<option value="${m.id}"${m.id === s.model ? ' selected' : ''}>${m.label}</option>`).join('')}</select>
-    </div>
-
-    <div class="sec">
-      <h3>匯出、匯入</h3>
-      <p class="hint">匯出整個記憶庫成一個 zip（照片 + Excel 可開的 cards.csv + 完整資料 cards.json）。匯入時重複的卡自動略過。</p>
-      <div class="row" style="margin-top:10px">
-        <button class="btn primary" id="exportBtn">⬇️ 匯出 zip</button>
-        <button class="btn" id="importBtn">⬆️ 匯入 zip</button>
-        <input type="file" id="importIn" accept=".zip,application/zip" hidden>
-      </div>
-      <p class="hint" id="ioStatus"></p>
-    </div>
 
     <div class="metaline">知識情報記憶庫 v${APP_VERSION}・${state.cards.length} 張卡片<br><button class="btn" id="updateBtn" style="margin-top:6px">檢查更新</button></div>`;
 
   view.querySelectorAll('[data-mode]').forEach(b => b.onclick = async () => {
     if (b.dataset.mode === s.mode) return;
     state.settings = saveSettings({ mode: b.dataset.mode });
+    initStore.keepCloud = b.dataset.mode === 'cloud';
     await switchStore();
     renderSettings();
   });
