@@ -1,5 +1,5 @@
 // 離線外殼快取 + Android 分享接收
-const VERSION = 'kv-v1.0.0';
+const VERSION = 'kv-v1.1.0';
 const SHELL = [
   './',
   './index.html',
@@ -14,7 +14,6 @@ const SHELL = [
   './js/settings.js',
   './js/store-cloud.js',
   './js/store-local.js',
-  './lib/anthropic.js',
   './lib/jszip.js',
   './lib/opencc.js',
   './lib/supabase.js',

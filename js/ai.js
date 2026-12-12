@@ -1,5 +1,5 @@
-// AI 看圖辨識。
-// 本機模式：瀏覽器直接用你自己的 Claude API Key 呼叫（Key 只存在這台裝置）。
+// AI 看圖辨識（Google Gemini，免費額度即可使用）。
+// 本機模式：瀏覽器直接用你自己的 Gemini API Key 呼叫（Key 只存在這台裝置）。
 // 雲端模式：照片送到 Supabase 的 recognize 函式，Key 只放在伺服器。
 // 提示詞與輸出格式要和 supabase/functions/recognize/index.ts 保持一致。
 import { CATEGORIES, CATEGORY_FIELDS, DEFAULT_MODEL, MODELS } from './constants.js';
@@ -67,57 +67,83 @@ function safeModel(model) {
   return MODELS.some(m => m.id === model) ? model : DEFAULT_MODEL;
 }
 
-let anthropicMod = null;
+const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 
-async function recognizeLocal(photoBlob, note, settings) {
-  if (!settings.apiKey) throw new Error('請先到「設定」填入 Claude API Key');
-  if (!anthropicMod) anthropicMod = await import('../lib/anthropic.js');
-  const client = new anthropicMod.Anthropic({
-    apiKey: settings.apiKey,
-    // 本機模式是你自己的裝置用你自己的 Key，才允許瀏覽器直連
-    dangerouslyAllowBrowser: true,
-  });
-  const model = safeModel(settings.model);
-  const params = {
-    model,
-    max_tokens: 8000,
-    // 收藏要快（15 秒內），所以用 low effort
-    output_config: { effort: 'low', format: { type: 'json_schema', schema: OUTPUT_SCHEMA } },
-    system: SYSTEM_PROMPT,
-    messages: [{
+// 組 Gemini generateContent 請求。legacy=true 時改用舊版欄位名稱（新版欄位被拒時重試用）
+export function geminiBody(imageB64, note, legacy = false) {
+  const generationConfig = legacy
+    ? { responseMimeType: 'application/json', responseJsonSchema: OUTPUT_SCHEMA }
+    : {
+      responseFormat: { text: { mimeType: 'application/json', schema: OUTPUT_SCHEMA } },
+      // 收藏要快（15 秒內），思考程度用 low
+      thinkingConfig: { thinkingLevel: 'low' },
+    };
+  return {
+    systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+    contents: [{
       role: 'user',
-      content: [
-        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: await blobToBase64(photoBlob) } },
-        { type: 'text', text: userText(note) },
+      parts: [
+        { inlineData: { mimeType: 'image/jpeg', data: imageB64 } },
+        { text: userText(note) },
       ],
     }],
+    generationConfig,
   };
-  // Opus / Sonnet 被安全機制誤擋時，伺服器自動換模型重試（Haiku 沒有這個功能）
-  if (!model.startsWith('claude-haiku')) {
-    params.betas = ['server-side-fallback-2026-07-01'];
-    params.fallbacks = 'default';
-  }
-  let res;
-  try {
-    res = await client.beta.messages.create(params);
-  } catch (err) {
-    const A = anthropicMod.Anthropic;
-    if (err instanceof A.AuthenticationError) throw new Error('Claude API Key 無效，請到「設定」檢查');
-    if (err instanceof A.PermissionDeniedError) throw new Error('這把 API Key 沒有使用權限');
-    if (err instanceof A.RateLimitError) throw new Error('AI 忙碌中或額度用完，請稍後再試');
-    if (err instanceof A.APIConnectionError) throw new Error('連不上 Claude，請檢查網路');
-    if (err instanceof A.APIError) throw new Error(`AI 服務錯誤（${err.status}）`);
-    throw err;
-  }
-  return parseResponse(res);
 }
 
-export function parseResponse(res) {
-  if (res.stop_reason === 'refusal') throw new Error('AI 拒絕處理這張照片，請手動填寫');
-  if (res.stop_reason === 'max_tokens') throw new Error('AI 回覆太長被截斷，請重新辨識');
-  const text = (res.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
+function geminiError(status, body) {
+  const msg = (body && body.error && body.error.message) || '';
+  if (status === 400 && /api key/i.test(msg)) return 'Gemini API Key 無效，請到「設定」檢查';
+  if (status === 403) return '這把 Gemini API Key 沒有權限（請確認是在 aistudio.google.com 建立的）';
+  if (status === 429) return '今天的免費額度用完或太頻繁，請稍後再試，或到「設定」換成 Flash-Lite 模型';
+  if (status >= 500) return 'Gemini 服務暫時有問題，請稍後再試';
+  return `Gemini 錯誤（${status}）${msg ? '：' + msg : ''}`;
+}
+
+async function callGemini(model, key, imageB64, note) {
+  let legacy = false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let res;
+    try {
+      res = await fetch(`${GEMINI_URL}/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify(geminiBody(imageB64, note, legacy)),
+      });
+    } catch {
+      throw new Error('連不上 Gemini，請檢查網路');
+    }
+    const body = await res.json().catch(() => null);
+    if (res.ok) return body;
+    // 欄位名稱不被接受時，改用舊版欄位再試一次
+    if (res.status === 400 && !legacy && /unknown name|invalid json payload|cannot find field|thinking/i.test((body && body.error && body.error.message) || '')) {
+      legacy = true;
+      continue;
+    }
+    throw new Error(geminiError(res.status, body));
+  }
+  throw new Error('Gemini 請求失敗');
+}
+
+async function recognizeLocal(photoBlob, note, settings) {
+  if (!settings.geminiKey) throw new Error('請先到「設定」填入 Gemini API Key（免費）');
+  const body = await callGemini(safeModel(settings.model), settings.geminiKey, await blobToBase64(photoBlob), note);
+  return parseResponse(body);
+}
+
+export function parseResponse(body) {
+  if (body && body.promptFeedback && body.promptFeedback.blockReason) throw new Error('Gemini 拒絕處理這張照片，請手動填寫');
+  const cand = body && body.candidates && body.candidates[0];
+  if (!cand) throw new Error('Gemini 沒有回覆，請重新辨識');
+  if (cand.finishReason === 'SAFETY' || cand.finishReason === 'PROHIBITED_CONTENT') throw new Error('Gemini 拒絕處理這張照片，請手動填寫');
+  if (cand.finishReason === 'MAX_TOKENS') throw new Error('AI 回覆太長被截斷，請重新辨識');
+  const text = ((cand.content && cand.content.parts) || []).filter(p => p.text && !p.thought).map(p => p.text).join('');
   let data;
-  try { data = JSON.parse(text); } catch { throw new Error('AI 回覆格式不正確，請重新辨識'); }
+  try {
+    data = JSON.parse(text.replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/, ''));
+  } catch {
+    throw new Error('AI 回覆格式不正確，請重新辨識');
+  }
   return cleanResult(data);
 }
 

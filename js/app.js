@@ -8,7 +8,7 @@ import { recognize } from './ai.js';
 import { loadConverter, searchCards } from './search.js';
 import { exportZip, importZip } from './backup.js';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
@@ -353,7 +353,7 @@ function renderAdd() {
   const s = state.settings;
   $('#addHint').textContent = state.store.kind === 'cloud'
     ? (state.store.user().ready ? '' : '雲端模式請先到「設定」登入。')
-    : (s.apiKey ? '' : '提醒：還沒填 Claude API Key，照片會先存下，標成「待辨識」。');
+    : (s.geminiKey ? '' : '提醒：還沒填 Gemini API Key，照片會先存下，標成「待辨識」。');
   renderPreviews();
 }
 
@@ -401,7 +401,7 @@ async function saveNew() {
   for (const f of files) { URL.revokeObjectURL(previewUrls.get(f)); previewUrls.delete(f); }
   state.pendingFiles = [];
   state.pendingNote = '';
-  const canAI = state.store.kind === 'cloud' || state.settings.apiKey;
+  const canAI = state.store.kind === 'cloud' || state.settings.geminiKey;
   toast(canAI ? `已收藏 ${ids.length} 張，AI 辨識中…` : `已收藏 ${ids.length} 張（待辨識）`);
   if (canAI) enqueue(ids);
   location.hash = ids.length === 1 ? `#/card/${ids[0]}` : '#/';
@@ -539,7 +539,7 @@ async function renderDetail(id) {
   });
 
   $('#reBtn').onclick = () => {
-    if (state.store.kind === 'local' && !state.settings.apiKey) { toast('請先到「設定」填入 Claude API Key'); return; }
+    if (state.store.kind === 'local' && !state.settings.geminiKey) { toast('請先到「設定」填入 Gemini API Key（免費）'); return; }
     enqueue([c.id]);
     renderDetail(c.id);
   };
@@ -567,6 +567,11 @@ function renderSettings() {
       <h3>運作模式</h3>
       <div class="seg"><button data-mode="local" class="${cloud ? '' : 'on'}">本機模式</button><button data-mode="cloud" class="${cloud ? 'on' : ''}">雲端模式</button></div>
       <p class="hint">${cloud ? '資料存在 Supabase，兩人登入後看到同一個庫，手機和電腦同步。正式使用請用這個。' : '資料只存在這台裝置的瀏覽器，不用任何雲端帳號，適合先試用。之後可以匯出 zip 再匯入雲端。'}</p>
+    </div>
+
+    <div class="sec">
+      <h3>外觀</h3>
+      <div class="seg seg3">${[['auto', '跟隨系統'], ['light', '淺色'], ['dark', '深色']].map(([k, v]) => `<button data-theme="${k}" class="${(s.theme || 'auto') === k ? 'on' : ''}">${v}</button>`).join('')}</div>
     </div>
 
     <div class="sec">
@@ -598,9 +603,9 @@ function renderSettings() {
         <p class="hint">帳號由管理者在 Supabase 建立，並加入成員名單後才看得到記憶庫。</p>`}
     </div>` : ''}` : `
     <div class="sec">
-      <h3>Claude API Key（只存在這台裝置）</h3>
-      <input type="password" id="apiKey" value="${esc(s.apiKey)}" placeholder="sk-ant-…" autocomplete="off">
-      <p class="hint">到 <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a> 建立，依用量計費。</p>
+      <h3>Gemini API Key（免費，只存在這台裝置）</h3>
+      <input type="password" id="apiKey" value="${esc(s.geminiKey)}" placeholder="AIza…" autocomplete="off">
+      <p class="hint">到 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> 用 Google 帳號登入 →「Create API key」，免費、不用信用卡。<br>注意：免費額度送出的照片，Google 可能拿來改進模型，私密照片請勿收藏。</p>
     </div>`}
 
     <div class="sec">
@@ -627,10 +632,15 @@ function renderSettings() {
     await switchStore();
     renderSettings();
   });
+  view.querySelectorAll('[data-theme]').forEach(b => b.onclick = () => {
+    state.settings = saveSettings({ theme: b.dataset.theme });
+    applyTheme();
+    renderSettings();
+  });
   $('#myName').onchange = e => { state.settings = saveSettings({ myName: e.target.value.trim() }); toast('已儲存'); };
   $('#model').onchange = e => { state.settings = saveSettings({ model: e.target.value }); toast('已儲存'); };
   const ak = $('#apiKey');
-  if (ak) ak.onchange = () => { state.settings = saveSettings({ apiKey: ak.value.trim() }); toast('已儲存 API Key'); };
+  if (ak) ak.onchange = () => { state.settings = saveSettings({ geminiKey: ak.value.trim() }); toast('已儲存 API Key'); };
   const sbSave = $('#sbSave');
   if (sbSave) sbSave.onclick = async () => {
     state.settings = saveSettings({ supabaseUrl: $('#sbUrl').value.trim(), supabaseAnonKey: $('#sbKey').value.trim() });
@@ -713,8 +723,30 @@ async function takeSharedFiles() {
   if (files.length) state.pendingFiles.push(...files);
 }
 
+// ---------- 深色 / 淺色 ----------
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+function isDark() {
+  const t = state.settings.theme || 'auto';
+  return t === 'dark' || (t === 'auto' && darkQuery.matches);
+}
+function applyTheme() {
+  const dark = isDark();
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.querySelector('meta[name=theme-color]').content = dark ? '#16211e' : '#1f6f5c';
+  const btn = $('#themeBtn');
+  btn.textContent = dark ? '☀️' : '🌙';
+  btn.setAttribute('aria-label', dark ? '切換成淺色' : '切換成深色');
+}
+
 // ---------- 啟動 ----------
 async function main() {
+  applyTheme();
+  darkQuery.addEventListener('change', applyTheme);
+  $('#themeBtn').onclick = () => {
+    state.settings = saveSettings({ theme: isDark() ? 'light' : 'dark' });
+    applyTheme();
+    if (currentRoute().name === 'settings') renderSettings();
+  };
   $('#backBtn').onclick = () => (history.length > 1 ? history.back() : (location.hash = '#/'));
   $('#lightbox').onclick = e => {
     const lb = e.currentTarget;

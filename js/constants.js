@@ -26,12 +26,13 @@ export const CATEGORY_FIELDS = {
   其他: [],
 };
 
+// Google Gemini 免費額度可用的看圖模型（2026/12 確認）
 export const MODELS = [
-  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5（最準，預設）' },
-  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5（較快、較省）' },
-  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5（最快、最省）' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash（最準，預設）' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite（較快，每日額度較多）' },
+  { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite（備用）' },
 ];
-export const DEFAULT_MODEL = 'claude-opus-5-5';
+export const DEFAULT_MODEL = 'gemini-3.8-flash';
 
 export const PHOTO_MAX = 1600; // 原圖最長邊
 export const THUMB_MAX = 400;  // 縮圖最長邊

@@ -1,7 +1,6 @@
-// Supabase Edge Function：雲端模式的 AI 看圖辨識。
-// Claude API Key 只放在伺服器（supabase secrets set ANTHROPIC_API_KEY=...），手機上沒有。
+// Supabase Edge Function：雲端模式的 AI 看圖辨識（Google Gemini）。
+// Gemini API Key 只放在伺服器（supabase secrets set GEMINI_API_KEY=...），手機上沒有。
 // 提示詞與輸出格式要和 js/ai.js 保持一致。
-import Anthropic from "npm:@anthropic-ai/sdk";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const CATEGORIES = ["美食", "店家", "旅遊", "交通", "購物", "知識", "其他"];
@@ -13,7 +12,8 @@ const CATEGORY_FIELDS: Record<string, string[]> = {
   購物: ["品名", "品牌", "價格", "購買地點", "優惠期限"],
   知識: ["主題", "重點觀點", "出處"],
 };
-const MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
+const MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
+const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 
 const SYSTEM_PROMPT = `你是「知識情報記憶庫」的整理助理。使用者把生活中看到的資訊拍下來（電視畫面、招牌、海報、菜單、公告、截圖），你要把照片整理成一張日後能用關鍵字找回來的資訊卡。
 
@@ -63,7 +63,25 @@ function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
 }
 
-const anthropic = new Anthropic(); // 讀取 ANTHROPIC_API_KEY
+// deno-lint-ignore no-explicit-any
+function geminiBody(image: string, note: string, legacy: boolean): any {
+  return {
+    systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+    contents: [{
+      role: "user",
+      parts: [
+        { inlineData: { mimeType: "image/jpeg", data: image } },
+        { text: note ? `使用者的備註：「${note}」\n請整理這張照片。` : "使用者沒有留備註。請整理這張照片。" },
+      ],
+    }],
+    generationConfig: legacy
+      ? { responseMimeType: "application/json", responseJsonSchema: OUTPUT_SCHEMA }
+      : {
+        responseFormat: { text: { mimeType: "application/json", schema: OUTPUT_SCHEMA } },
+        thinkingConfig: { thinkingLevel: "low" },
+      },
+  };
+}
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -82,36 +100,45 @@ Deno.serve(async (req) => {
   const model = MODELS.includes(body.model ?? "") ? body.model! : MODELS[0];
   const note = (body.note ?? "").trim();
 
-  // deno-lint-ignore no-explicit-any
-  const params: any = {
-    model,
-    max_tokens: 8000,
-    output_config: { effort: "low", format: { type: "json_schema", schema: OUTPUT_SCHEMA } },
-    system: SYSTEM_PROMPT,
-    messages: [{
-      role: "user",
-      content: [
-        { type: "image", source: { type: "base64", media_type: "image/jpeg", data: body.image } },
-        { type: "text", text: note ? `使用者的備註：「${note}」\n請整理這張照片。` : "使用者沒有留備註。請整理這張照片。" },
-      ],
-    }],
-  };
-  if (!model.startsWith("claude-haiku")) {
-    params.betas = ["server-side-fallback-2026-07-01"];
-    params.fallbacks = "default";
-  }
+  const key = Deno.env.get("GEMINI_API_KEY");
+  if (!key) return json({ error: "伺服器還沒設定 GEMINI_API_KEY" }, 500);
 
-  try {
-    const res = await anthropic.beta.messages.create(params);
-    if (res.stop_reason === "refusal") return json({ error: "AI 拒絕處理這張照片，請手動填寫" }, 422);
-    if (res.stop_reason === "max_tokens") return json({ error: "AI 回覆太長被截斷，請重新辨識" }, 502);
-    const text = res.content.filter((b: { type: string }) => b.type === "text").map((b: { text: string }) => b.text).join("");
-    return json(JSON.parse(text));
-  } catch (err) {
-    if (err instanceof Anthropic.RateLimitError) return json({ error: "AI 忙碌中，請稍後再試" }, 429);
-    if (err instanceof Anthropic.AuthenticationError) return json({ error: "伺服器的 Claude API Key 無效" }, 500);
-    if (err instanceof Anthropic.APIError) return json({ error: `AI 服務錯誤（${err.status}）` }, 502);
-    console.error(err);
-    return json({ error: "辨識失敗" }, 500);
+  let legacy = false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let res: Response;
+    try {
+      res = await fetch(`${GEMINI_URL}/${model}:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify(geminiBody(body.image, note, legacy)),
+      });
+    } catch {
+      return json({ error: "連不上 Gemini" }, 502);
+    }
+    // deno-lint-ignore no-explicit-any
+    const data: any = await res.json().catch(() => null);
+    const msg: string = data?.error?.message ?? "";
+    if (!res.ok) {
+      if (res.status === 400 && !legacy && /unknown name|invalid json payload|cannot find field|thinking/i.test(msg)) {
+        legacy = true;
+        continue;
+      }
+      if (res.status === 429) return json({ error: "今天的免費額度用完或太頻繁，請稍後再試" }, 429);
+      if (res.status === 400 && /api key/i.test(msg)) return json({ error: "伺服器的 Gemini API Key 無效" }, 500);
+      return json({ error: `Gemini 錯誤（${res.status}）` }, 502);
+    }
+    if (data?.promptFeedback?.blockReason) return json({ error: "Gemini 拒絕處理這張照片，請手動填寫" }, 422);
+    const cand = data?.candidates?.[0];
+    if (!cand) return json({ error: "Gemini 沒有回覆，請重新辨識" }, 502);
+    if (cand.finishReason === "SAFETY" || cand.finishReason === "PROHIBITED_CONTENT") return json({ error: "Gemini 拒絕處理這張照片，請手動填寫" }, 422);
+    if (cand.finishReason === "MAX_TOKENS") return json({ error: "AI 回覆太長被截斷，請重新辨識" }, 502);
+    // deno-lint-ignore no-explicit-any
+    const text = (cand.content?.parts ?? []).filter((p: any) => p.text && !p.thought).map((p: any) => p.text).join("");
+    try {
+      return json(JSON.parse(text.replace(/^\s*```(?:json)?\s*/i, "").replace(/\s*```\s*$/, "")));
+    } catch {
+      return json({ error: "AI 回覆格式不正確，請重新辨識" }, 502);
+    }
   }
+  return json({ error: "辨識失敗" }, 500);
 });

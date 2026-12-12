@@ -1,6 +1,6 @@
 # 知識情報記憶庫
 
-丟照片就存檔，幾年後用關鍵字找回來的個人知識庫。拍下電視畫面、招牌、海報，AI 自動認字、分類、擷取重點、產生關鍵字；繁體或簡體都搜得到。
+丟照片就存檔，幾年後用關鍵字找回來的個人知識庫。拍下電視畫面、招牌、海報，AI（Google Gemini，免費）自動認字、分類、擷取重點、產生關鍵字；繁體或簡體都搜得到。支援深色 / 淺色模式（右上角按鈕切換）。
 
 完整功能規格見 Claude Doc《知識情報記憶庫 App 第一版功能規格書》。
 
@@ -16,9 +16,17 @@
 
 ### 本機模式（馬上試用）
 
-1. 打開網址 →「設定」→ 保持「本機模式」
-2. 填入 Claude API Key（到 [console.anthropic.com](https://console.anthropic.com/settings/keys) 建立，依用量計費）
+1. 申請免費的 Gemini API Key（不用信用卡）：
+   1. 用電腦打開 [aistudio.google.com/apikey](https://aistudio.google.com/apikey)，用你的 Google 帳號登入
+   2. 第一次進去會要你同意服務條款，勾選後按「繼續」
+   3. 按「Create API key」（建立 API 金鑰），選預設專案或「Create project」
+   4. 複製產生的金鑰（`AIza` 開頭的一串字）
+2. 打開 App 網址 →「設定」→ 保持「本機模式」→ 貼到「Gemini API Key」
 3. 到「＋ 收藏」拍一張照片
+
+免費額度每天有次數上限；用完會顯示「額度用完」，照片會先存著，隔天按「一鍵重新辨識」即可。也可以在「設定 → AI 模型」換成 Flash-Lite，每日額度較多。
+
+> 注意：免費額度送出的內容，Google 可能用來改進模型。身分證、病歷這類私密照片請不要收藏。
 
 資料只存在這台裝置的瀏覽器。iPhone 請務必「加入主畫面」，否則 Safari 可能清掉久沒開的網站資料。
 
@@ -33,7 +41,7 @@
    npm install -g supabase
    supabase login
    supabase link --project-ref 你的專案代碼
-   supabase secrets set ANTHROPIC_API_KEY=sk-ant-...
+   supabase secrets set GEMINI_API_KEY=AIza...
    supabase functions deploy recognize
    ```
 6. 專案 → **Project Settings → API**，複製 Project URL 和 anon（publishable）key
@@ -46,7 +54,8 @@
 - 4 個畫面：記憶庫（搜尋、分類 / 狀態 / 標記篩選）、收藏、卡片詳情、設定
 - 收藏：拍照、相簿多選、Android 分享、電腦拖放與貼上；照片自動壓縮到最長邊 1600 像素
 - 備註可用麥克風說（Chrome / Android 支援；iPhone 可用鍵盤自帶的聽寫）
-- AI 辨識：標題、分類、摘要、重點欄位、照片文字、關鍵字、待補全項目，一律繁體中文
+- AI 辨識（Google Gemini 免費額度）：標題、分類、摘要、重點欄位、照片文字、關鍵字、待補全項目，一律繁體中文
+- 深色 / 淺色模式：右上角按鈕一鍵切換，或在「設定 → 外觀」選跟隨系統
 - 沒網路或 AI 失敗時照片先存下，標「待辨識」，首頁一鍵重新辨識
 - 雲端模式沒網路時，新收藏先存在手機，有網路後自動上傳
 - 搜尋：同時比對所有文字欄位，繁簡互通，多個詞用空格分隔，依符合程度排序
@@ -76,17 +85,17 @@ python scanner-bot/enrich_example.py --write  # 寫回
 index.html, manifest.webmanifest, sw.js   App 外殼、安裝設定、離線快取與 Android 分享接收
 css/app.css                               樣式
 js/app.js                                 畫面與流程
-js/ai.js                                  AI 辨識（提示詞、輸出格式）
+js/ai.js                                  AI 辨識（Gemini 呼叫、提示詞、輸出格式）
 js/search.js                              繁簡互通搜尋
 js/store-local.js / store-cloud.js        本機（IndexedDB）與雲端（Supabase）資料存取
 js/backup.js                              匯出 / 匯入 zip
 js/image.js                               照片壓縮
-lib/                                      打包好的套件：Claude SDK、Supabase、OpenCC 繁簡轉換、JSZip
+lib/                                      打包好的套件：Supabase、OpenCC 繁簡轉換、JSZip
 supabase/schema.sql                       資料表、權限、照片空間
-supabase/functions/recognize/index.ts     雲端模式的 AI 辨識函式（API Key 只放伺服器）
+supabase/functions/recognize/index.ts     雲端模式的 Gemini 辨識函式（API Key 只放伺服器）
 scanner-bot/enrich_example.py             掃描機器人範例
 ```
 
 修改 AI 提示詞時，`js/ai.js` 和 `supabase/functions/recognize/index.ts` 兩邊要一起改。
 
-`lib/` 的檔案由 npm 套件打包而成（`@anthropic-ai/sdk`、`@supabase/supabase-js`、`opencc-js`、`jszip`），各自依原授權條款使用。
+`lib/` 的檔案由 npm 套件打包而成（`@supabase/supabase-js`、`opencc-js`、`jszip`），各自依原授權條款使用。
