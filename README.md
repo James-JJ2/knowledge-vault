@@ -24,6 +24,8 @@
 2. 打開 App 網址 →「設定」→ 保持「本機模式」→ 貼到「Gemini API Key」
 3. 到「＋ 收藏」拍一張照片
 
+Google 搜尋 / 地圖補全每月有免費次數，超過要另外付費（詳見 Google 說明）。
+
 免費額度每天有次數上限；用完會顯示「額度用完」，照片會先存著，隔天按「一鍵重新辨識」即可。也可以在「設定 → AI 模型」換成 Flash-Lite，每日額度較多。
 
 > 注意：免費額度送出的內容，Google 可能用來改進模型。身分證、病歷這類私密照片請不要收藏。
@@ -55,6 +57,8 @@
 - 收藏：拍照、相簿多選、Android 分享、電腦拖放與貼上；照片自動壓縮到最長邊 1600 像素
 - 備註可用麥克風說（Chrome / Android 支援；iPhone 可用鍵盤自帶的聽寫）
 - AI 辨識（Google Gemini 免費額度）：標題、分類、摘要、重點欄位、照片文字、關鍵字、待補全項目，一律繁體中文
+- AI 上網補全：卡片詳情按「✨ AI 上網補全」，Gemini 會用 Google 搜尋和 Google 地圖查店名、地址、營業時間等，寫進「補全資訊」並附上來源連結；查到標「已補全」，查不到標「需確認」
+- 可選用不同 AI：卡片詳情的「用 AI 處理這張卡」可以選 Gemini（免費）或 Claude（付費，在「設定」填 Claude Key 才能用）來重新辨識照片或上網補全
 - 深色 / 淺色模式：右上角按鈕一鍵切換，或在「設定 → 外觀」選跟隨系統
 - 沒網路或 AI 失敗時照片先存下，標「待辨識」，首頁一鍵重新辨識
 - 雲端模式沒網路時，新收藏先存在手機，有網路後自動上傳
@@ -85,12 +89,12 @@ python scanner-bot/enrich_example.py --write  # 寫回
 index.html, manifest.webmanifest, sw.js   App 外殼、安裝設定、離線快取與 Android 分享接收
 css/app.css                               樣式
 js/app.js                                 畫面與流程
-js/ai.js                                  AI 辨識（Gemini 呼叫、提示詞、輸出格式）
+js/ai.js                                  AI 辨識與上網補全（Gemini 預設、Claude 選用）
 js/search.js                              繁簡互通搜尋
 js/store-local.js / store-cloud.js        本機（IndexedDB）與雲端（Supabase）資料存取
 js/backup.js                              匯出 / 匯入 zip
 js/image.js                               照片壓縮
-lib/                                      打包好的套件：Supabase、OpenCC 繁簡轉換、JSZip
+lib/                                      打包好的套件：Claude SDK（選用）、Supabase、OpenCC 繁簡轉換、JSZip
 supabase/schema.sql                       資料表、權限、照片空間
 supabase/functions/recognize/index.ts     雲端模式的 Gemini 辨識函式（API Key 只放伺服器）
 scanner-bot/enrich_example.py             掃描機器人範例
@@ -98,4 +102,4 @@ scanner-bot/enrich_example.py             掃描機器人範例
 
 修改 AI 提示詞時，`js/ai.js` 和 `supabase/functions/recognize/index.ts` 兩邊要一起改。
 
-`lib/` 的檔案由 npm 套件打包而成（`@supabase/supabase-js`、`opencc-js`、`jszip`），各自依原授權條款使用。
+`lib/` 的檔案由 npm 套件打包而成（`@anthropic-ai/sdk`、`@supabase/supabase-js`、`opencc-js`、`jszip`），各自依原授權條款使用。

@@ -169,3 +169,9 @@ textarea { min-height: 70px; resize: vertical; }
 :root[data-theme="dark"] .tag.mark { background: #3d2a1d; color: #f5a877; }
 :root[data-theme="dark"] .btn.primary, :root[data-theme="dark"] .bigbtn:not(.alt), :root[data-theme="dark"] .chip.on { color: #0f1a17; }
 :root[data-theme="dark"] .btn.danger { border-color: #5a2e26; }
+
+.sources { margin-top: 8px; font-size: 13px; line-height: 1.8; }
+.sources a { color: var(--brand); word-break: break-all; }
+.srcname { font-family: Roboto, Arial, sans-serif; font-weight: 400; font-size: 12px; color: var(--muted); }
+.aibox .actions { margin-top: 8px; }
+#enrichment { min-height: 150px; }

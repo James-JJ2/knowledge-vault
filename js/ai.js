@@ -2,7 +2,7 @@
 // 本機模式：瀏覽器直接用你自己的 Gemini API Key 呼叫（Key 只存在這台裝置）。
 // 雲端模式：照片送到 Supabase 的 recognize 函式，Key 只放在伺服器。
 // 提示詞與輸出格式要和 supabase/functions/recognize/index.ts 保持一致。
-import { CATEGORIES, CATEGORY_FIELDS, DEFAULT_MODEL, MODELS } from './constants.js';
+import { CATEGORIES, CATEGORY_FIELDS, DEFAULT_MODEL, MODELS, CLAUDE_MODEL } from './constants.js';
 import { blobToBase64 } from './image.js';
 
 export const SYSTEM_PROMPT = `你是「知識情報記憶庫」的整理助理。使用者把生活中看到的資訊拍下來（電視畫面、招牌、海報、菜單、公告、截圖），你要把照片整理成一張日後能用關鍵字找回來的資訊卡。
@@ -160,9 +160,167 @@ async function recognizeCloud(photoBlob, note, settings, supabase) {
   return cleanResult(data);
 }
 
-export async function recognize(photoBlob, note, settings, supabase) {
+// provider：'gemini'（預設，免費）或 'claude'（付費，用這台裝置填的 Claude Key）
+export async function recognize(photoBlob, note, settings, supabase, provider = 'gemini') {
   if (!navigator.onLine) throw new Error('目前沒有網路');
-  return settings.mode === 'cloud'
-    ? recognizeCloud(photoBlob, note, settings, supabase)
-    : recognizeLocal(photoBlob, note, settings);
+  if (provider === 'claude') return recognizeClaude(photoBlob, note, settings);
+  if (settings.mode === 'cloud') return recognizeCloud(photoBlob, note, settings, supabase);
+  return recognizeLocal(photoBlob, note, settings);
+}
+
+// ---------- Claude（選用，付費） ----------
+let anthropicMod = null;
+async function claudeClient(settings) {
+  if (!settings.claudeKey) throw new Error('請先到「設定」填入 Claude API Key（選用，付費）');
+  if (!anthropicMod) anthropicMod = await import('../lib/anthropic.js');
+  // 這台裝置用你自己的 Key，才允許瀏覽器直連
+  return new anthropicMod.Anthropic({ apiKey: settings.claudeKey, dangerouslyAllowBrowser: true });
+}
+
+function claudeError(err) {
+  const A = anthropicMod && anthropicMod.Anthropic;
+  if (!A) return err;
+  if (err instanceof A.AuthenticationError) return new Error('Claude API Key 無效，請到「設定」檢查');
+  if (err instanceof A.PermissionDeniedError) return new Error('這把 Claude API Key 沒有使用權限');
+  if (err instanceof A.RateLimitError) return new Error('Claude 忙碌中或額度用完，請稍後再試');
+  if (err instanceof A.APIConnectionError) return new Error('連不上 Claude，請檢查網路');
+  if (err instanceof A.APIError) return new Error(`Claude 服務錯誤（${err.status}）`);
+  return err;
+}
+
+async function recognizeClaude(photoBlob, note, settings) {
+  const client = await claudeClient(settings);
+  let res;
+  try {
+    res = await client.beta.messages.create({
+      model: CLAUDE_MODEL,
+      max_tokens: 8000,
+      betas: ['server-side-fallback-2026-07-01'],
+      fallbacks: 'default',
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: OUTPUT_SCHEMA } },
+      system: SYSTEM_PROMPT,
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: await blobToBase64(photoBlob) } },
+          { type: 'text', text: userText(note) },
+        ],
+      }],
+    });
+  } catch (err) { throw claudeError(err); }
+  if (res.stop_reason === 'refusal') throw new Error('Claude 拒絕處理這張照片，請手動填寫');
+  if (res.stop_reason === 'max_tokens') throw new Error('AI 回覆太長被截斷，請重新辨識');
+  const text = res.content.filter(b => b.type === 'text').map(b => b.text).join('');
+  try { return cleanResult(JSON.parse(text)); } catch { throw new Error('AI 回覆格式不正確，請重新辨識'); }
+}
+
+// ---------- AI 補全：上網查照片上沒有的資訊 ----------
+const ENRICH_SYSTEM = `你是「知識情報記憶庫」的資料補全助理。使用者給你一張資訊卡（照片辨識出的內容），請上網查證並補上照片上沒有的資訊。
+
+規則：
+- 一律使用繁體中文與台灣用語。
+- 只寫查得到、有來源的資訊；查不到的項目寫「查不到」，不要猜。
+- 依分類補：美食 / 店家補店名、地址、電話、營業時間、公休日、價位；旅遊補地點、交通、門票、開放時間；購物補品牌、價格、購買通路；交通補路線、時刻、票價；知識補出處與重點。
+- 格式：每項一行「項目：內容」，最後可加一行「補充：…」。
+- 最後一行固定寫「結果：已補全」（主要資訊有查到）或「結果：需確認」（關鍵資訊查不到或有疑問）。`;
+
+function enrichPrompt(card) {
+  const fields = (card.fields || []).map(f => `${f.name}：${f.value}`).join('\n');
+  return `分類：${card.category}
+標題：${card.title}
+摘要：${card.summary || ''}
+重點欄位：
+${fields || '（無）'}
+待補全：${(card.todo || []).join('、') || '（未指定，依分類判斷）'}
+照片文字：${(card.ocr_text || '').slice(0, 1500)}
+使用者備註：${card.note || '（無）'}
+
+請查證並補上缺的資訊。`;
+}
+
+function splitResult(text) {
+  const lines = String(text || '').trim().split('\n');
+  let found = true;
+  const last = lines[lines.length - 1] || '';
+  const m = last.match(/結果[:：]\s*(已補全|需確認)/);
+  if (m) { found = m[1] === '已補全'; lines.pop(); }
+  return { text: lines.join('\n').trim(), found };
+}
+
+async function enrichGemini(card, settings) {
+  if (!settings.geminiKey) throw new Error('請先到「設定」填入 Gemini API Key（免費）');
+  const model = safeModel(settings.model);
+  const toolSets = [[{ googleSearch: {} }, { googleMaps: {} }], [{ googleSearch: {} }]];
+  for (let i = 0; i < toolSets.length; i++) {
+    let res;
+    try {
+      res = await fetch(`${GEMINI_URL}/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.geminiKey },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: ENRICH_SYSTEM }] },
+          contents: [{ role: 'user', parts: [{ text: enrichPrompt(card) }] }],
+          tools: toolSets[i],
+        }),
+      });
+    } catch { throw new Error('連不上 Gemini，請檢查網路'); }
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      // 這個模型不支援地圖時，只用 Google 搜尋再試一次
+      if (res.status === 400 && i === 0) continue;
+      throw new Error(geminiError(res.status, body));
+    }
+    const cand = body && body.candidates && body.candidates[0];
+    if (!cand) throw new Error('Gemini 沒有回覆，請再試一次');
+    const raw = ((cand.content && cand.content.parts) || []).filter(p => p.text && !p.thought).map(p => p.text).join('');
+    const links = [];
+    const seen = new Set();
+    for (const ch of (cand.groundingMetadata && cand.groundingMetadata.groundingChunks) || []) {
+      const src = ch.maps ? 'Google Maps' : 'Google 搜尋';
+      const it = ch.maps || ch.web;
+      if (it && it.uri && !seen.has(it.uri)) { seen.add(it.uri); links.push({ title: it.title || it.uri, uri: it.uri, source: src }); }
+    }
+    return { ...splitResult(raw), links, by: 'Gemini（AI）' };
+  }
+  throw new Error('Gemini 補全失敗');
+}
+
+async function enrichClaude(card, settings) {
+  const client = await claudeClient(settings);
+  const messages = [{ role: 'user', content: enrichPrompt(card) }];
+  let res;
+  try {
+    // 網路搜尋是伺服器端工具；遇到 pause_turn 就把回覆接回去繼續
+    for (let i = 0; i < 4; i++) {
+      res = await client.beta.messages.create({
+        model: CLAUDE_MODEL,
+        max_tokens: 8000,
+        betas: ['server-side-fallback-2026-07-01'],
+        fallbacks: 'default',
+        output_config: { effort: 'low' },
+        system: ENRICH_SYSTEM,
+        tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 5, user_location: { type: 'approximate', country: 'TW', timezone: 'Asia/Taipei' } }],
+        messages,
+      });
+      if (res.stop_reason !== 'pause_turn') break;
+      messages.push({ role: 'assistant', content: res.content });
+    }
+  } catch (err) { throw claudeError(err); }
+  if (res.stop_reason === 'refusal') throw new Error('Claude 拒絕處理這張卡');
+  const raw = res.content.filter(b => b.type === 'text').map(b => b.text).join('');
+  const links = [];
+  const seen = new Set();
+  for (const b of res.content) {
+    if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) {
+      for (const r of b.content) {
+        if (r.type === 'web_search_result' && r.url && !seen.has(r.url)) { seen.add(r.url); links.push({ title: r.title || r.url, uri: r.url, source: '網路搜尋' }); }
+      }
+    }
+  }
+  return { ...splitResult(raw), links: links.slice(0, 8), by: 'Claude（AI）' };
+}
+
+export async function enrich(card, settings, provider = 'gemini') {
+  if (!navigator.onLine) throw new Error('目前沒有網路');
+  return provider === 'claude' ? enrichClaude(card, settings) : enrichGemini(card, settings);
 }

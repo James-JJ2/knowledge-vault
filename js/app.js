@@ -1,14 +1,14 @@
 // 知識情報記憶庫：主程式（畫面、路由、收藏流程）
-import { CATEGORIES, STATUS, MARKS, MODELS, CATEGORY_FIELDS } from './constants.js';
+import { CATEGORIES, STATUS, MARKS, MODELS, CATEGORY_FIELDS, PROVIDERS } from './constants.js';
 import { getSettings, saveSettings } from './settings.js';
 import { LocalStore } from './store-local.js';
 import { CloudStore } from './store-cloud.js';
 import { compressImage, sha256 } from './image.js';
-import { recognize } from './ai.js';
+import { recognize, enrich } from './ai.js';
 import { loadConverter, searchCards } from './search.js';
 import { exportZip, importZip } from './backup.js';
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.2.0';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
@@ -134,8 +134,12 @@ function newCard(note, photo_hash) {
 }
 
 // ---------- AI 辨識佇列（一次處理一張，避免手機同時送太多） ----------
-function enqueue(ids) {
-  for (const id of ids) if (!state.queue.includes(id) && !state.busy.has(id)) state.queue.push(id);
+const providerFor = new Map(); // 卡片 id -> 這次辨識要用的 AI
+function enqueue(ids, provider) {
+  for (const id of ids) {
+    if (provider) providerFor.set(id, provider);
+    if (!state.queue.includes(id) && !state.busy.has(id)) state.queue.push(id);
+  }
   runQueue();
 }
 
@@ -161,7 +165,9 @@ async function recognizeCard(id) {
   try {
     const photo = await state.store.photoBlob(card);
     if (!photo || !photo.size) throw new Error('找不到原圖');
-    const r = await recognize(photo, card.note, state.settings, state.store.sb);
+    const provider = providerFor.get(id) || 'gemini';
+    providerFor.delete(id);
+    const r = await recognize(photo, card.note, state.settings, state.store.sb, provider);
     const patch = { ...r, error: null };
     if (card.status === 'pending') patch.status = 'draft';
     upsertLocal(await state.store.update(id, patch));
@@ -459,7 +465,10 @@ async function renderDetail(id) {
     <div class="sec">
       <h3>補全資訊 <span class="src">${c.enriched_by ? `${esc(c.enriched_by)}・${fmtTime(c.enriched_at)}` : 'PC 補全'}</span></h3>
       <textarea id="enrichment" placeholder="上網查到的店名、地址、營業時間、連結…">${esc(c.enrichment)}</textarea>
-      ${(c.enrichment_links || []).length ? `<div class="hint">${c.enrichment_links.map(l => `<a href="${esc(l)}" target="_blank" rel="noopener">${esc(l)}</a>`).join('<br>')}</div>` : ''}
+      ${(c.enrichment_links || []).length ? `<div class="sources"><div class="hint">來源：</div>${c.enrichment_links.map(l => {
+        const o = typeof l === 'string' ? { uri: l, title: l } : l;
+        return `<a href="${esc(o.uri)}" target="_blank" rel="noopener">${esc(o.title)}</a>${o.source ? ` <span class="srcname" translate="no">${esc(o.source)}</span>` : ''}`;
+      }).join('<br>')}</div>` : ''}
     </div>
     <div class="sec">
       <h3>關鍵字 <span class="src">AI，可改</span></h3>
@@ -470,8 +479,16 @@ async function renderDetail(id) {
       <pre class="pre">${esc(c.ocr_text || '（沒有）')}</pre>
     </details>
     <div class="savebar"><button class="btn primary block hidden" id="saveDetail" style="margin:0">儲存修改</button></div>
+    <div class="sec aibox">
+      <h3>用 AI 處理這張卡</h3>
+      <select id="provider">${PROVIDERS.map(p => `<option value="${p.id}"${p.id === (state.settings.provider || 'gemini') ? ' selected' : ''}>${p.label}</option>`).join('')}</select>
+      <div class="actions" style="margin-top:8px">
+        <button class="btn" id="reBtn"${busy ? ' disabled' : ''}>🔄 重新辨識照片</button>
+        <button class="btn primary" id="enrichBtn">✨ AI 上網補全</button>
+      </div>
+      <p class="hint">補全會查店名、地址、營業時間等，結果寫進「補全資訊」，不會覆蓋原本的辨識和備註。</p>
+    </div>
     <div class="actions">
-      <button class="btn" id="reBtn"${busy ? ' disabled' : ''}>🔄 重新辨識</button>
       <a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(mapQ ? mapQ.value : c.title)}">🗺️ 在地圖開啟</a>
       <a class="btn" target="_blank" rel="noopener" href="https://www.google.com/search?q=${encodeURIComponent(c.title)}">🔍 上網查</a>
       <button class="btn danger" id="delBtn">🗑️ 刪除</button>
@@ -538,10 +555,49 @@ async function renderDetail(id) {
     } catch (err) { toast(err.message); b.classList.toggle('on'); }
   });
 
+  const providerSel = $('#provider');
+  providerSel.addEventListener('change', () => { state.settings = saveSettings({ provider: providerSel.value }); });
+  // 這個選單不算「卡片內容被修改」
+  providerSel.removeEventListener('input', dirty);
+  const needKey = p => {
+    if (p === 'claude' && !state.settings.claudeKey) { toast('請先到「設定」填入 Claude API Key（選用，付費）'); return true; }
+    if (p === 'gemini' && state.store.kind === 'local' && !state.settings.geminiKey) { toast('請先到「設定」填入 Gemini API Key（免費）'); return true; }
+    return false;
+  };
   $('#reBtn').onclick = () => {
-    if (state.store.kind === 'local' && !state.settings.geminiKey) { toast('請先到「設定」填入 Gemini API Key（免費）'); return; }
-    enqueue([c.id]);
+    const p = providerSel.value;
+    if (needKey(p)) return;
+    enqueue([c.id], p);
     renderDetail(c.id);
+  };
+  $('#enrichBtn').onclick = async () => {
+    const p = providerSel.value;
+    if (p === 'gemini' && !state.settings.geminiKey) { toast('AI 補全需要在「設定」填入 Gemini API Key（免費）'); return; }
+    if (needKey(p)) return;
+    if (detailDirty) { toast('請先儲存修改'); return; }
+    const btn = $('#enrichBtn');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> 上網查詢中…';
+    try {
+      const r = await enrich(c, state.settings, p);
+      const now = new Date().toISOString();
+      const stamp = `【${r.by}・${fmtTime(now)}】`;
+      const text = c.enrichment && c.enrichment.trim() ? `${c.enrichment.trim()}\n\n${stamp}\n${r.text}` : `${stamp}\n${r.text}`;
+      const saved = await state.store.update(c.id, {
+        enrichment: text,
+        enrichment_links: [...(c.enrichment_links || []), ...r.links],
+        enriched_by: r.by,
+        enriched_at: now,
+        status: r.found ? 'enriched' : 'needs_check',
+      });
+      upsertLocal(saved);
+      toast(r.found ? '已補全' : '部分資訊查不到，標為「需確認」');
+      renderDetail(c.id);
+    } catch (err) {
+      toast(err.message, 5000);
+      btn.disabled = false;
+      btn.textContent = '✨ AI 上網補全';
+    }
   };
 
   $('#delBtn').onclick = async () => {
@@ -601,15 +657,23 @@ function renderSettings() {
         <input type="password" id="pw" autocomplete="current-password">
         <button class="btn primary block" id="login">登入</button>
         <p class="hint">帳號由管理者在 Supabase 建立，並加入成員名單後才看得到記憶庫。</p>`}
-    </div>` : ''}` : `
-    <div class="sec">
-      <h3>Gemini API Key（免費，只存在這台裝置）</h3>
-      <input type="password" id="apiKey" value="${esc(s.geminiKey)}" placeholder="AIza…" autocomplete="off">
-      <p class="hint">到 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> 用 Google 帳號登入 →「Create API key」，免費、不用信用卡。<br>注意：免費額度送出的照片，Google 可能拿來改進模型，私密照片請勿收藏。</p>
-    </div>`}
+    </div>` : ''}` : ''}
 
     <div class="sec">
-      <h3>AI 模型</h3>
+      <h3>Gemini API Key（免費，只存在這台裝置）</h3>
+      ${cloud ? '<p class="hint" style="margin:0 0 6px">雲端模式拍照辨識走伺服器，不用填；要在這台裝置用「AI 上網補全」才需要。</p>' : ''}
+      <input type="password" id="apiKey" value="${esc(s.geminiKey)}" placeholder="AIza…" autocomplete="off">
+      <p class="hint">到 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> 用 Google 帳號登入 →「Create API key」，免費、不用信用卡。<br>注意：免費額度送出的照片，Google 可能拿來改進模型，私密照片請勿收藏。</p>
+    </div>
+
+    <div class="sec">
+      <h3>Claude API Key（選用，付費）</h3>
+      <input type="password" id="claudeKey" value="${esc(s.claudeKey)}" placeholder="sk-ant-…（不用 Claude 就留空）" autocomplete="off">
+      <p class="hint">填了之後，卡片詳情可以改選 Claude 重新辨識或補全。到 <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a> 建立，依用量計費。</p>
+    </div>
+
+    <div class="sec">
+      <h3>Gemini 模型</h3>
       <select id="model">${MODELS.map(m => `<option value="${m.id}"${m.id === s.model ? ' selected' : ''}>${m.label}</option>`).join('')}</select>
     </div>
 
@@ -639,6 +703,8 @@ function renderSettings() {
   });
   $('#myName').onchange = e => { state.settings = saveSettings({ myName: e.target.value.trim() }); toast('已儲存'); };
   $('#model').onchange = e => { state.settings = saveSettings({ model: e.target.value }); toast('已儲存'); };
+  const ck = $('#claudeKey');
+  ck.onchange = () => { state.settings = saveSettings({ claudeKey: ck.value.trim() }); toast('已儲存 Claude Key'); };
   const ak = $('#apiKey');
   if (ak) ak.onchange = () => { state.settings = saveSettings({ geminiKey: ak.value.trim() }); toast('已儲存 API Key'); };
   const sbSave = $('#sbSave');

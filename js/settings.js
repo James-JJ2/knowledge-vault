@@ -6,6 +6,8 @@ const KEY = 'kv.settings.v1';
 const defaults = {
   mode: 'local',          // 'local' | 'cloud'
   geminiKey: '',          // 本機模式用的 Google Gemini API Key（免費）
+  claudeKey: '',          // 選用：Claude API Key（付費），用於電腦上改用 Claude 辨識 / 補全
+  provider: 'gemini',     // 卡片詳情預設使用的 AI
   model: DEFAULT_MODEL,
   supabaseUrl: '',
   supabaseAnonKey: '',

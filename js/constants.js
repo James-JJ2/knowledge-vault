@@ -36,3 +36,10 @@ export const DEFAULT_MODEL = 'gemini-3.8-flash';
 
 export const PHOTO_MAX = 1600; // 原圖最長邊
 export const THUMB_MAX = 400;  // 縮圖最長邊
+
+// 電腦上重新辨識 / 補全時可以選的 AI
+export const PROVIDERS = [
+  { id: 'gemini', label: 'Gemini（免費，可查 Google 搜尋與地圖）' },
+  { id: 'claude', label: 'Claude（付費，需填 Claude Key）' },
+];
+export const CLAUDE_MODEL = 'claude-opus-5-5';
