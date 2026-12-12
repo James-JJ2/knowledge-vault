@@ -49,6 +49,7 @@ create table if not exists public.cards (
   photo_hash       text,
   error            text
 );
+alter table public.cards add column if not exists recognized_by text;  -- 哪個 AI 辨識的
 create index if not exists cards_created_at_idx on public.cards (created_at desc);
 create index if not exists cards_status_idx on public.cards (status);
 create index if not exists cards_photo_hash_idx on public.cards (photo_hash);

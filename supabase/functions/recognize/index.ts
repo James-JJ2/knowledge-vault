@@ -76,10 +76,7 @@ function geminiBody(image: string, note: string, legacy: boolean): any {
     }],
     generationConfig: legacy
       ? { responseMimeType: "application/json", responseJsonSchema: OUTPUT_SCHEMA }
-      : {
-        responseFormat: { text: { mimeType: "application/json", schema: OUTPUT_SCHEMA } },
-        thinkingConfig: { thinkingLevel: "low" },
-      },
+      : { responseMimeType: "application/json", responseJsonSchema: OUTPUT_SCHEMA, thinkingConfig: { thinkingLevel: "low" } },
   };
 }
 
@@ -119,7 +116,7 @@ Deno.serve(async (req) => {
     const data: any = await res.json().catch(() => null);
     const msg: string = data?.error?.message ?? "";
     if (!res.ok) {
-      if (res.status === 400 && !legacy && /unknown name|invalid json payload|cannot find field|thinking/i.test(msg)) {
+      if (res.status === 400 && !legacy && /invalid value|unknown name|invalid json payload|cannot find field|thinking/i.test(msg)) {
         legacy = true;
         continue;
       }

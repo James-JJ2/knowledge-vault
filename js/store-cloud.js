@@ -5,7 +5,7 @@ import { LocalStore } from './store-local.js';
 const BUCKET = 'photos';
 const COLUMNS = ['id', 'created_at', 'updated_at', 'created_by', 'status', 'category', 'title', 'summary',
   'fields', 'ocr_text', 'keywords', 'todo', 'note', 'enrichment', 'enrichment_links', 'enriched_by',
-  'enriched_at', 'marks', 'photo_path', 'thumb_path', 'photo_hash', 'error'];
+  'enriched_at', 'marks', 'photo_path', 'thumb_path', 'photo_hash', 'error', 'recognized_by'];
 
 function rowOf(card) {
   const row = {};

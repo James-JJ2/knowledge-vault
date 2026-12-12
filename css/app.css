@@ -179,3 +179,5 @@ textarea { min-height: 70px; resize: vertical; }
 .sum { cursor: pointer; font-weight: 600; color: var(--ink); font-size: 15px; }
 details.sec[open] .sum { margin-bottom: 8px; }
 .banner a { color: var(--brand); }
+.steps { margin: 4px 0 10px; padding-left: 20px; font-size: 14px; line-height: 1.7; color: var(--muted); }
+.steps b { color: var(--ink); }

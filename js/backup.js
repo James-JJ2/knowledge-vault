@@ -10,7 +10,7 @@ async function JSZip() {
 
 const EXPORT_FIELDS = ['id', 'created_at', 'updated_at', 'created_by', 'status', 'category', 'title', 'summary',
   'fields', 'ocr_text', 'keywords', 'todo', 'note', 'enrichment', 'enrichment_links', 'enriched_by',
-  'enriched_at', 'marks', 'photo_hash'];
+  'enriched_at', 'marks', 'photo_hash', 'recognized_by'];
 
 function csvCell(v) {
   const s = v == null ? '' : String(v);

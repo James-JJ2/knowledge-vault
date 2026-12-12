@@ -4,11 +4,11 @@ import { getSettings, saveSettings } from './settings.js';
 import { LocalStore } from './store-local.js';
 import { CloudStore } from './store-cloud.js';
 import { compressImage, sha256 } from './image.js';
-import { recognize, enrich, testGeminiKey } from './ai.js';
+import { recognize, enrich, testGeminiKey, handoffPrompt, parseHandoff } from './ai.js';
 import { loadConverter, searchCards } from './search.js';
 import { exportZip, importZip } from './backup.js';
 
-export const APP_VERSION = '1.2.4';
+export const APP_VERSION = '1.3.0';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
@@ -135,6 +135,7 @@ function newCard(note, photo_hash) {
     marks: [],
     photo_hash,
     error: null,
+    recognized_by: null,
   };
 }
 
@@ -441,7 +442,7 @@ async function renderDetail(id) {
     ${busy ? '<div class="banner"><span class="spinner"></span><span class="grow">AI 辨識中…</span></div>' : ''}
     ${c.error && c.status === 'pending' && !busy ? `<div class="banner err"><span class="grow">辨識失敗：${esc(c.error)}</span></div>` : ''}
     <div class="sec">
-      <h3>標題 <span class="src">AI，可改</span></h3>
+      <h3>標題 <span class="src">${c.recognized_by ? `AI（${esc(c.recognized_by)}）` : 'AI'}，可改</span></h3>
       <input type="text" class="title-in" id="title" value="${esc(c.title)}">
       <div class="row" style="margin-top:8px">
         <select id="category" style="flex:1">${CATEGORIES.map(k => `<option${k === c.category ? ' selected' : ''}>${k}</option>`).join('')}</select>
@@ -486,6 +487,8 @@ async function renderDetail(id) {
     <div class="savebar"><button class="btn primary block hidden" id="saveDetail" style="margin:0">儲存修改</button></div>
     <div class="sec aibox">
       <h3>用 AI 處理這張卡</h3>
+      ${busy ? '<p class="hint"><span class="spinner"></span> AI 辨識中…</p>'
+        : c.status === 'pending' ? `<p class="hint err">還沒辨識成功${c.error ? `：${esc(c.error)}` : '（收藏時這台裝置還沒填 Gemini Key）'}。按「重新辨識照片」再試一次。</p>` : ''}
       <select id="provider">${PROVIDERS.map(p => `<option value="${p.id}"${p.id === (state.settings.provider || 'gemini') ? ' selected' : ''}>${p.label}</option>`).join('')}</select>
       <div class="actions" style="margin-top:8px">
         <button class="btn" id="reBtn"${busy ? ' disabled' : ''}>🔄 重新辨識照片</button>
@@ -493,6 +496,17 @@ async function renderDetail(id) {
       </div>
       <p class="hint">補全會查店名、地址、營業時間等，結果寫進「補全資訊」，不會覆蓋原本的辨識和備註。</p>
     </div>
+    <details class="sec" id="handoffBox"${c.status === 'pending' && !busy ? ' open' : ''}>
+      <summary class="sum">辨識不出來？交給你的 Claude App（用付費方案，不用 API）</summary>
+      <ol class="steps">
+        <li>按「📤 交給 Claude App」：會複製好指令，並把照片分享出去，在分享選單選 <b>Claude</b></li>
+        <li>在 Claude 裡貼上指令（長按輸入框 → 貼上），送出</li>
+        <li>複製 Claude 的整段回覆，貼到下面，按「套用」</li>
+      </ol>
+      <button class="btn primary" id="handoffBtn" style="width:100%">📤 交給 Claude App</button>
+      <textarea id="handoffIn" placeholder="把 Claude 的回覆整段貼在這裡" style="margin-top:10px"></textarea>
+      <button class="btn" id="handoffApply" style="width:100%;margin-top:8px">套用 Claude 的結果</button>
+    </details>
     <div class="actions">
       <a class="btn" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(mapQ ? mapQ.value : c.title)}">🗺️ 在地圖開啟</a>
       <a class="btn" target="_blank" rel="noopener" href="https://www.google.com/search?q=${encodeURIComponent(c.title)}">🔍 上網查</a>
@@ -575,6 +589,48 @@ async function renderDetail(id) {
     enqueue([c.id], p);
     renderDetail(c.id);
   };
+  // 先把原圖讀好，按分享時才不會因為等待而失效
+  let photoFile = null;
+  state.store.photoBlob(c).then(b => {
+    if (b) photoFile = new File([b], `photo-${c.id.slice(0, 8)}.jpg`, { type: b.type || 'image/jpeg' });
+  }).catch(() => {});
+  const hIn = $('#handoffIn');
+  hIn.removeEventListener('input', dirty);
+  $('#handoffBtn').onclick = async () => {
+    const prompt = handoffPrompt(c);
+    let copied = false;
+    try { await navigator.clipboard.writeText(prompt); copied = true; } catch { /* 改用下面的方式 */ }
+    if (!copied) { hIn.value = prompt; hIn.select(); try { copied = document.execCommand('copy'); } catch { /* ignore */ } if (copied) hIn.value = ''; }
+    const noCopy = '指令沒辦法自動複製，已放在下面的框框，請長按全選後複製';
+    if (photoFile && navigator.canShare && navigator.canShare({ files: [photoFile] })) {
+      try {
+        await navigator.share({ files: [photoFile], title: '交給 Claude 辨識' });
+        toast(copied ? '指令已複製，到 Claude 貼上後送出' : noCopy, 6000);
+        return;
+      } catch (err) { if (err && err.name === 'AbortError') return; }
+    }
+    // 電腦：下載照片，再到 claude.ai 上傳
+    if (photoFile) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(photoFile); a.download = photoFile.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60e3);
+    }
+    window.open('https://claude.ai/new', '_blank', 'noopener');
+    toast(copied ? '指令已複製、照片已下載。到 Claude 上傳照片並貼上指令' : noCopy, 6000);
+  };
+  $('#handoffApply').onclick = async () => {
+    try {
+      const r = parseHandoff(hIn.value);
+      const patch = { ...r, error: null };
+      if (c.status === 'pending') patch.status = 'draft';
+      upsertLocal(await state.store.update(c.id, patch));
+      toast('已套用 Claude 的結果');
+      detailDirty = false;
+      renderDetail(c.id);
+    } catch (err) { toast(err.message, 5000); }
+  };
+
   $('#enrichBtn').onclick = async () => {
     const p = providerSel.value;
     if (p === 'gemini' && !state.settings.geminiKey) { toast('AI 補全需要在「設定」填入 Gemini API Key（免費）'); return; }
@@ -738,6 +794,10 @@ function renderSettings() {
     gs.innerHTML = '<span class="spinner"></span> 測試中…'; gs.className = 'hint';
     const r = await testGeminiKey(key, state.settings.model);
     gs.textContent = r.ok ? '✅ 已儲存，測試成功，可以開始收藏了' : `❌ 已儲存，但測試失敗：${r.message}`;
+    if (r.ok) {
+      const pend = state.cards.filter(c => c.status === 'pending').map(c => c.id);
+      if (pend.length) { enqueue(pend); toast(`開始辨識之前存下的 ${pend.length} 張照片`); }
+    }
     gs.className = r.ok ? 'hint ok' : 'hint err';
   };
   ak.onchange = () => saveGemini(false);

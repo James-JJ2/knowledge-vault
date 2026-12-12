@@ -69,15 +69,11 @@ function safeModel(model) {
 
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 
-// 組 Gemini generateContent 請求。legacy=true 時改用舊版欄位名稱（新版欄位被拒時重試用）
-export function geminiBody(imageB64, note, legacy = false, mime = 'image/jpeg') {
-  const generationConfig = legacy
-    ? { responseMimeType: 'application/json', responseJsonSchema: OUTPUT_SCHEMA }
-    : {
-      responseFormat: { text: { mimeType: 'application/json', schema: OUTPUT_SCHEMA } },
-      // 收藏要快（15 秒內），思考程度用 low
-      thinkingConfig: { thinkingLevel: 'low' },
-    };
+// 組 Gemini generateContent 請求。simple=true 時拿掉思考設定（被拒時重試用）
+export function geminiBody(imageB64, note, simple = false, mime = 'image/jpeg') {
+  const generationConfig = { responseMimeType: 'application/json', responseJsonSchema: OUTPUT_SCHEMA };
+  // 收藏要快（15 秒內），思考程度用 low
+  if (!simple) generationConfig.thinkingConfig = { thinkingLevel: 'low' };
   return {
     systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
     contents: [{
@@ -109,14 +105,15 @@ async function callGemini(model, key, imageB64, note, mime) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify(geminiBody(imageB64, note, legacy, mime)),
+        signal: AbortSignal.timeout(90000),
       });
-    } catch {
-      throw new Error('連不上 Gemini，請檢查網路');
+    } catch (err) {
+      throw new Error(err && err.name === 'TimeoutError' ? 'Gemini 超過 90 秒沒回應，請稍後再試，或改用 Claude' : '連不上 Gemini，請檢查網路');
     }
     const body = await res.json().catch(() => null);
     if (res.ok) return body;
-    // 欄位名稱不被接受時，改用舊版欄位再試一次
-    if (res.status === 400 && !legacy && /unknown name|invalid json payload|cannot find field|thinking/i.test((body && body.error && body.error.message) || '')) {
+    // 設定欄位不被接受時（不是 Key 的問題），拿掉思考設定再試一次
+    if (res.status === 400 && !legacy && /invalid value|unknown name|invalid json payload|cannot find field|thinking/i.test((body && body.error && body.error.message) || '')) {
       legacy = true;
       continue;
     }
@@ -129,7 +126,7 @@ async function recognizeLocal(photoBlob, note, settings) {
   if (!settings.geminiKey) throw new Error('請先到「設定」填入 Gemini API Key（免費）');
   const mime = /^image\/(jpeg|png|webp|heic|heif)$/.test(photoBlob.type) ? photoBlob.type : 'image/jpeg';
   const body = await callGemini(safeModel(settings.model), settings.geminiKey, await blobToBase64(photoBlob), note, mime);
-  return parseResponse(body);
+  return { ...parseResponse(body), recognized_by: 'Gemini' };
 }
 
 export function parseResponse(body) {
@@ -158,7 +155,7 @@ async function recognizeCloud(photoBlob, note, settings, supabase) {
     throw new Error(`雲端辨識失敗：${msg}`);
   }
   if (data && data.error) throw new Error(data.error);
-  return cleanResult(data);
+  return { ...cleanResult(data), recognized_by: 'Gemini' };
 }
 
 // provider：'gemini'（預設，免費）或 'claude'（付費，用這台裝置填的 Claude Key）
@@ -175,7 +172,7 @@ async function claudeClient(settings) {
   if (!settings.claudeKey) throw new Error('請先到「設定」填入 Claude API Key（選用，付費）');
   if (!anthropicMod) anthropicMod = await import('../lib/anthropic.js');
   // 這台裝置用你自己的 Key，才允許瀏覽器直連
-  return new anthropicMod.Anthropic({ apiKey: settings.claudeKey, dangerouslyAllowBrowser: true });
+  return new anthropicMod.Anthropic({ apiKey: settings.claudeKey, dangerouslyAllowBrowser: true, timeout: 120000, maxRetries: 1 });
 }
 
 function claudeError(err) {
@@ -212,7 +209,7 @@ async function recognizeClaude(photoBlob, note, settings) {
   if (res.stop_reason === 'refusal') throw new Error('Claude 拒絕處理這張照片，請手動填寫');
   if (res.stop_reason === 'max_tokens') throw new Error('AI 回覆太長被截斷，請重新辨識');
   const text = res.content.filter(b => b.type === 'text').map(b => b.text).join('');
-  try { return cleanResult(JSON.parse(text)); } catch { throw new Error('AI 回覆格式不正確，請重新辨識'); }
+  try { return { ...cleanResult(JSON.parse(text)), recognized_by: 'Claude API' }; } catch { throw new Error('AI 回覆格式不正確，請重新辨識'); }
 }
 
 // ---------- AI 補全：上網查照片上沒有的資訊 ----------
@@ -263,8 +260,9 @@ async function enrichGemini(card, settings) {
           contents: [{ role: 'user', parts: [{ text: enrichPrompt(card) }] }],
           tools: toolSets[i],
         }),
+        signal: AbortSignal.timeout(120000),
       });
-    } catch { throw new Error('連不上 Gemini，請檢查網路'); }
+    } catch (err) { throw new Error(err && err.name === 'TimeoutError' ? 'Gemini 超過 2 分鐘沒回應，請稍後再試' : '連不上 Gemini，請檢查網路'); }
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       // 這個模型不支援地圖時，只用 Google 搜尋再試一次
@@ -336,4 +334,24 @@ export async function testGeminiKey(key, model) {
   } catch {
     return { ok: false, message: '連不上 Google，請檢查網路' };
   }
+}
+
+// ---------- 交給 Claude App（用你自己的 Claude 付費方案，不用 API） ----------
+export function handoffPrompt(card) {
+  return `${SYSTEM_PROMPT}
+
+請整理我附上的照片，只回覆一段 JSON（不要其他文字），格式：
+{"category":"美食","title":"一句話標題","summary":"2–3 句重點","fields":[{"name":"店名","value":"…"}],"ocr_text":"照片上的全部文字","keywords":["關鍵字1","關鍵字2"],"todo":["照片上沒有、值得之後查的項目"]}
+
+${userText(card && card.note)}`;
+}
+
+export function parseHandoff(text) {
+  const t = String(text || '');
+  const a = t.indexOf('{');
+  const b = t.lastIndexOf('}');
+  if (a < 0 || b <= a) throw new Error('找不到 Claude 回覆的 JSON，請把 Claude 的整段回覆貼上');
+  let data;
+  try { data = JSON.parse(t.slice(a, b + 1)); } catch { throw new Error('Claude 回覆的格式不完整，請整段重新複製'); }
+  return { ...cleanResult(data), recognized_by: 'Claude App' };
 }
