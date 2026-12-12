@@ -8,7 +8,7 @@ import { recognize, enrich, testGeminiKey } from './ai.js';
 import { loadConverter, searchCards } from './search.js';
 import { exportZip, importZip } from './backup.js';
 
-export const APP_VERSION = '1.2.3';
+export const APP_VERSION = '1.2.4';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
@@ -364,7 +364,7 @@ function renderAdd() {
   const s = state.settings;
   $('#addHint').textContent = state.store.kind === 'cloud'
     ? (state.store.user().ready ? '' : '雲端模式請先到「設定」登入。')
-    : (s.geminiKey ? '' : '提醒：還沒填 Gemini API Key，照片會先存下，標成「待辨識」。');
+    : (s.geminiKey ? '' : '提醒：這台裝置還沒填 Gemini API Key（每台手機、電腦都要各填一次），照片會先存下，標成「待辨識」。到「設定」貼上後，回首頁按「一鍵重新辨識」。');
   renderPreviews();
 }
 

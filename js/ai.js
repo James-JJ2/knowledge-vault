@@ -70,7 +70,7 @@ function safeModel(model) {
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 // 組 Gemini generateContent 請求。legacy=true 時改用舊版欄位名稱（新版欄位被拒時重試用）
-export function geminiBody(imageB64, note, legacy = false) {
+export function geminiBody(imageB64, note, legacy = false, mime = 'image/jpeg') {
   const generationConfig = legacy
     ? { responseMimeType: 'application/json', responseJsonSchema: OUTPUT_SCHEMA }
     : {
@@ -83,7 +83,7 @@ export function geminiBody(imageB64, note, legacy = false) {
     contents: [{
       role: 'user',
       parts: [
-        { inlineData: { mimeType: 'image/jpeg', data: imageB64 } },
+        { inlineData: { mimeType: mime, data: imageB64 } },
         { text: userText(note) },
       ],
     }],
@@ -100,7 +100,7 @@ function geminiError(status, body) {
   return `Gemini 錯誤（${status}）${msg ? '：' + msg : ''}`;
 }
 
-async function callGemini(model, key, imageB64, note) {
+async function callGemini(model, key, imageB64, note, mime) {
   let legacy = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     let res;
@@ -108,7 +108,7 @@ async function callGemini(model, key, imageB64, note) {
       res = await fetch(`${GEMINI_URL}/${model}:generateContent`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify(geminiBody(imageB64, note, legacy)),
+        body: JSON.stringify(geminiBody(imageB64, note, legacy, mime)),
       });
     } catch {
       throw new Error('連不上 Gemini，請檢查網路');
@@ -127,7 +127,8 @@ async function callGemini(model, key, imageB64, note) {
 
 async function recognizeLocal(photoBlob, note, settings) {
   if (!settings.geminiKey) throw new Error('請先到「設定」填入 Gemini API Key（免費）');
-  const body = await callGemini(safeModel(settings.model), settings.geminiKey, await blobToBase64(photoBlob), note);
+  const mime = /^image\/(jpeg|png|webp|heic|heif)$/.test(photoBlob.type) ? photoBlob.type : 'image/jpeg';
+  const body = await callGemini(safeModel(settings.model), settings.geminiKey, await blobToBase64(photoBlob), note, mime);
   return parseResponse(body);
 }
 
